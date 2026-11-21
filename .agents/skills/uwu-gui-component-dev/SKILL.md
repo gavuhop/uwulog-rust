@@ -45,7 +45,7 @@ Inspect `crates/ui_gui/src/app/mod.rs` and `actions.rs` via `./.agents/scripts/h
 1. Add the variant to `define_actions! { ... }` (`canonical_name`, aliases) and `KeyAction::all()`, `category()`, `display_name()`, `description()` in [crates/core_keymap/src/action.rs](../../../crates/core_keymap/src/action.rs).
 2. Register default keybindings in `KeymapManager::register_defaults()` ([crates/core_keymap/src/manager.rs](../../../crates/core_keymap/src/manager.rs)) with the appropriate `KeyContext` (`Global`, `Table`, `SearchInput`, `Autocomplete`, `Modal`, `RemoteServers`).
 3. Map `KeyAction` $\rightarrow$ `AppAction` inside `crates/ui_gui/src/keymap/mod.rs` (`KeyActionExt`) and ensure `UwuGuiApp::resolve_active_key_context` (`app/mod.rs`) picks the right stack context.
-4. Avoid binding conflicts by checking existing bindings via MCP `uwu_keymap_lookup` or `manager.rs`.
+4. Avoid binding conflicts by checking existing bindings via `./.agents/scripts/harness.sh keymap` or `manager.rs`.
 
 ---
 

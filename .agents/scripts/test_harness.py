@@ -5,7 +5,6 @@ Covers:
   - Hooks: session_start.py, pre_command_guard.py, pre_write_guard.py, stop_arch_gate.py
   - AST & Affected crate indexer: ast_index.py
   - Architecture & Convention Guard: verify_arch_and_conv.py
-  - Local MCP Server: uwu_mcp_server.py (JSON-RPC + head/tail truncation)
 """
 
 from __future__ import annotations
@@ -22,9 +21,8 @@ from unittest import mock
 SCRIPTS_DIR = Path(__file__).resolve().parent
 HOOKS_DIR = SCRIPTS_DIR / "hooks"
 REPO_ROOT = SCRIPTS_DIR.parent.parent
-MCP_DIR = REPO_ROOT / ".agents" / "plugins" / "uwu-dev-kit"
 
-for p in (SCRIPTS_DIR, HOOKS_DIR, MCP_DIR):
+for p in (SCRIPTS_DIR, HOOKS_DIR):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
@@ -33,7 +31,6 @@ import pre_command_guard
 import pre_write_guard
 import session_start
 import stop_arch_gate
-import uwu_mcp_server
 import verify_arch_and_conv
 
 
@@ -297,7 +294,7 @@ mod tests {
         self.assertIn("git diff --name-only", err_buf.getvalue())
 
 
-class TestVerifyArchAndMcp(unittest.TestCase):
+class TestVerifyArch(unittest.TestCase):
     def test_verify_arch_dag_only_json(self) -> None:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -306,41 +303,6 @@ class TestVerifyArchAndMcp(unittest.TestCase):
         data = json.loads(buf.getvalue())
         self.assertTrue(data["ok"])
         self.assertGreater(data["dag_edges_count"], 0)
-
-    def test_mcp_initialize_list_and_call(self) -> None:
-        init = uwu_mcp_server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-        self.assertIsNotNone(init)
-        assert init is not None
-        self.assertEqual(init["result"]["serverInfo"]["name"], "uwu-dev-mcp")
-
-        listed = uwu_mcp_server.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        assert listed is not None
-        tool_names = [t["name"] for t in listed["result"]["tools"]]
-        self.assertEqual(len(tool_names), 8)
-        self.assertIn("uwu_run_harness", tool_names)
-
-        called = uwu_mcp_server.handle_request(
-            {
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {"name": "uwu_standard_fields_info", "arguments": {}},
-            }
-        )
-        assert called is not None
-        self.assertFalse(called["result"]["isError"])
-        payload = json.loads(called["result"]["content"][0]["text"])
-        self.assertIn("standard_fields", payload)
-
-    def test_mcp_head_tail_truncation(self) -> None:
-        lines = [f"line-{i}" for i in range(200)]
-        truncated = uwu_mcp_server._truncate_head_tail("\n".join(lines), head=40, tail=80)
-        out_lines = truncated.splitlines()
-        self.assertEqual(len(out_lines), 40 + 1 + 80)
-        self.assertEqual(out_lines[0], "line-0")
-        self.assertEqual(out_lines[39], "line-39")
-        self.assertIn("80 middle line(s) omitted", out_lines[40])
-        self.assertEqual(out_lines[-1], "line-199")
 
 
 if __name__ == "__main__":

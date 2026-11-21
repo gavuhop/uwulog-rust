@@ -5,16 +5,16 @@
 ## 1. Token-First Exploration Protocol (Mandatory)
 
 Never dump large `.rs` files (> 150 lines) into context just to locate symbols:
-1. `./.agents/scripts/harness.sh tree` *(or MCP `uwu_tree_map`)* — map 14 crates, Tiers, LOC, and top-level types.
-2. `./.agents/scripts/harness.sh ast-skeleton <file_or_crate>` *(or MCP `uwu_ast_skeleton`)* — extract `struct`/`enum`/`trait`/`impl`/`fn` signatures + `[Lstart-Lend]` without bodies (85–95% token savings).
-3. `./.agents/scripts/harness.sh ast-symbol <Name> | ast-hotspots [crate] | fields | keymap` *(or MCP `uwu_find_symbol`, `uwu_ast_hotspots`, `uwu_standard_fields_info`, `uwu_keymap_lookup`)* — locate definitions, call sites, locks, `par_iter`, `unsafe`, SSOT schema, and shortcuts.
+1. `./.agents/scripts/harness.sh tree` — map 14 crates, Tiers, LOC, and top-level types.
+2. `./.agents/scripts/harness.sh ast-skeleton <file_or_crate>` — extract `struct`/`enum`/`trait`/`impl`/`fn` signatures + `[Lstart-Lend]` without bodies (85–95% token savings).
+3. `./.agents/scripts/harness.sh ast-symbol <Name> | ast-hotspots [crate] | fields | keymap` — locate definitions, call sites, locks, `par_iter`, `unsafe`, SSOT schema, and shortcuts.
 4. `read_file` with targeted `StartLine` and `EndLine` covering only the needed block.
-5. Verify before finishing: `./.agents/scripts/harness.sh check-arch` + `test-tier <N>` (or `verify` for cross-tier edits; MCP `uwu_inspect_dag_and_conv` / `uwu_run_harness`).
+5. Verify before finishing: `./.agents/scripts/harness.sh check-arch` + `test-tier <N>` (or `verify` for cross-tier edits).
 
 ## 2. Interactive Discovery & Alignment Gate (Clarify Before Coding)
 
 For **every** feature, logic, UI/UX, or architecture change (skip ONLY for 100%-unambiguous trivial tasks: typos, formatting, read-only checks, running tests), activate `.agents/skills/uwu-feature-discovery/SKILL.md` and follow this gate before editing code:
-1. **Read-Only Discovery First**: Inspect the relevant code via `harness.sh` / MCP *before* asking — never ask questions answerable from the codebase.
+1. **Read-Only Discovery First**: Inspect the relevant code via `harness.sh` *before* asking — never ask questions answerable from the codebase.
 2. **Hybrid Clarification Dialogue**: Clarify purpose (*Why*), expected behavior & edge cases (*What*), UX/placement, scope, and technical direction (*How*).
    - **Default (Batch)**: Ask **3–5 focused questions/turn** (`ask_question` or concise choices). Each question MUST include a **recommended option + brief rationale**, an option to **proceed immediately** when ambiguity is low, and an explicit **"Bàn thêm / Discuss deeper"** option so the developer can trigger Deep-Dive Mode with one click.
    - **Deep-Dive Mode**: Triggered whenever the developer selects **"Bàn thêm / Discuss deeper"**, enters a custom/open reply to discuss further, seems unsure/undecided, or is unconvinced by the proposal. **Stop batch-questioning and drill into one unresolved point at a time** — explain codebase context, concrete alternatives, and trade-offs until aligned.

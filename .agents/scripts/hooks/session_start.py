@@ -55,7 +55,7 @@ def build_response(payload: Dict[str, Any]) -> Dict[str, Any]:
         f"[uwulog-rust workspace] branch={branch}, dirty_files={dirty_count}. "
         "Rules loaded from .agents/rules/GEMINI.md (including Interactive Discovery & Artifact Plan Gate). "
         "Use ./.agents/scripts/harness.sh (tree | ast-skeleton | ast-symbol | ast-hotspots | affected | "
-        "check-arch | test-changed | test-tier | self-test | verify) or uwu-dev-mcp tools before reading large .rs files."
+        "check-arch | test-changed | test-tier | self-test | verify) before reading large .rs files."
     )
     return {
         "injectSteps": [
