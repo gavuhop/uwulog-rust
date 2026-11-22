@@ -58,15 +58,23 @@ case "$ARCH" in
     x86_64|amd64)
         ARCH="amd64"
         DEFAULT_TARGET="x86_64-unknown-linux-gnu"
+        AGENT_TARGET="x86_64-unknown-linux-musl"
         ;;
     aarch64|arm64)
         ARCH="arm64"
         DEFAULT_TARGET="aarch64-unknown-linux-gnu"
+        AGENT_TARGET="aarch64-unknown-linux-musl"
         ;;
     *)
         DEFAULT_TARGET=""
+        AGENT_TARGET=""
         ;;
 esac
+
+if [ -z "$AGENT_TARGET" ]; then
+    echo "❌ Error: Unsupported Linux architecture '$ARCH' for static musl uwu-agent build."
+    exit 1
+fi
 
 TARGET="${TARGET:-$DEFAULT_TARGET}"
 VERSION=$(grep -m 1 '^version = ' "$ROOT_DIR/crates/ui_gui/Cargo.toml" | cut -d '"' -f 2)
@@ -74,13 +82,14 @@ VERSION="${VERSION:-0.1.0}"
 
 echo "========================================================"
 echo " [UWU-LOG] Linux Debian Package Builder (.deb)"
-echo " Version: $VERSION | Arch: $ARCH | Target: ${TARGET:-host}"
+echo " Version: $VERSION | Arch: $ARCH | Target: ${TARGET:-host} | Agent: $AGENT_TARGET"
 echo "========================================================"
 
 # 1. Determine binary directory & cargo flags
 HOST_ARCH="$(uname -m)"
 CARGO_FLAGS=()
 BIN_DIR="$ROOT_DIR/target/release"
+AGENT_BIN_DIR="$ROOT_DIR/target/$AGENT_TARGET/release"
 
 if [ -n "$TARGET" ] && { [ "$ARCH" = "arm64" ] && [ "$HOST_ARCH" = "x86_64" ]; }; then
     CARGO_FLAGS+=(--target "$TARGET")
@@ -91,9 +100,16 @@ fi
 
 # 2. Build release binaries natively or cross-compiled if not skipped
 if [ -z "$SKIP_BUILD" ]; then
+    if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed | grep -qx "$AGENT_TARGET"; then
+        echo "❌ Error: Rust target '$AGENT_TARGET' is not installed (required for static uwu-agent)."
+        echo "   Install it with: rustup target add $AGENT_TARGET"
+        exit 1
+    fi
     echo "-> Building release binaries with cargo (${CARGO_FLAGS[*]:-default host})..."
     cd "$ROOT_DIR"
-    cargo build --release "${CARGO_FLAGS[@]}" --bin uwu-gui --bin uwu-agent --bin uwulog
+    cargo build --release "${CARGO_FLAGS[@]}" --bin uwu-gui --bin uwulog
+    echo "-> Building static uwu-agent with cargo (--target $AGENT_TARGET)..."
+    cargo build --release --target "$AGENT_TARGET" --bin uwu-agent
 else
     echo "-> Skipping cargo build (--skip-build specified)..."
     # Fallback to target/release if target triple dir not present
@@ -102,10 +118,17 @@ else
     fi
 fi
 
-echo "   Using binaries from: $BIN_DIR"
+echo "   Using GUI/CLI binaries from: $BIN_DIR"
+echo "   Using static uwu-agent from: $AGENT_BIN_DIR"
 
-if [ ! -f "$BIN_DIR/uwu-gui" ]; then
-    echo "❌ Error: Binaries not found in $BIN_DIR!"
+if [ ! -f "$BIN_DIR/uwu-gui" ] || [ ! -f "$BIN_DIR/uwulog" ]; then
+    echo "❌ Error: uwu-gui or uwulog not found in $BIN_DIR!"
+    exit 1
+fi
+
+if [ ! -f "$AGENT_BIN_DIR/uwu-agent" ]; then
+    echo "❌ Error: Static musl uwu-agent not found at $AGENT_BIN_DIR/uwu-agent!"
+    echo "   Build it with: cargo build --release --target $AGENT_TARGET --bin uwu-agent"
     exit 1
 fi
 
@@ -178,7 +201,7 @@ chmod 755 "$STAGE_DIR/DEBIAN/postrm"
 
 # 7. Copy binaries and assets
 cp "$BIN_DIR/uwu-gui" "$STAGE_DIR/usr/bin/"
-cp "$BIN_DIR/uwu-agent" "$STAGE_DIR/usr/bin/"
+cp "$AGENT_BIN_DIR/uwu-agent" "$STAGE_DIR/usr/bin/"
 cp "$BIN_DIR/uwulog" "$STAGE_DIR/usr/bin/"
 chmod 755 "$STAGE_DIR/usr/bin/"*
 
