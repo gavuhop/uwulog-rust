@@ -35,6 +35,7 @@ import session_start
 import stop_arch_gate
 import uwu_mcp_server
 import verify_arch_and_conv
+import verify_migration
 
 
 class TestPreCommandGuard(unittest.TestCase):
@@ -341,6 +342,188 @@ class TestVerifyArchAndMcp(unittest.TestCase):
         self.assertEqual(out_lines[39], "line-39")
         self.assertIn("80 middle line(s) omitted", out_lines[40])
         self.assertEqual(out_lines[-1], "line-199")
+
+
+class TestVerifyMigration(unittest.TestCase):
+    def test_manifest_extracts_live_egui_oracle_and_zero_drift(self) -> None:
+        doc = verify_migration.build_manifest_document(REPO_ROOT)
+        cats = doc["counts_by_category"]
+        self.assertGreaterEqual(cats.get("app_action", 0), 60)
+        self.assertEqual(cats.get("app_event", 0), 5)
+        self.assertEqual(cats.get("overlay_layer", 0), 9)
+        self.assertEqual(cats.get("icon", 0), 36)
+        self.assertEqual(cats.get("theme_preset", 0), 5)
+        self.assertGreaterEqual(cats.get("key_action", 0), 30)
+
+        missing, stale = verify_migration.check_manifest_drift(REPO_ROOT)
+        self.assertEqual(missing, [])
+        self.assertEqual(stale, [])
+
+    def test_status_report_schema(self) -> None:
+        report = verify_migration.build_status_report(REPO_ROOT)
+        self.assertEqual(report["ui_strategy"], "pure-gpui")
+        self.assertEqual(len(report["stages"]), 8)
+        self.assertGreater(report["parity_overall"]["total"], 150)
+
+    def test_scan_anticheat_catches_all_cheating_patterns(self) -> None:
+        bad_src = """
+fn handle_action(action: AppAction) {
+    match action {
+        AppAction::QuitApp => todo!(),
+        _ => {},
+    }
+    let _c = gpui::rgb(0x112233);
+    let _fake = "Test Project";
+}
+
+#[cfg(test)]
+mod tests {
+    #[ignore]
+    #[gpui::test]
+    fn fake_empty_test() {
+        let _x = 1 + 1;
+    }
+}
+"""
+        violations = verify_migration.scan_rust_file_anticheat(
+            "crates/ui_gpui/src/views/table/mod.rs",
+            bad_src,
+            check_production_rules=True,
+        )
+        rules = {v["rule"] for v in violations}
+        self.assertIn("no_todo_stubs", rules)
+        self.assertIn("no_wildcard_action_swallow", rules)
+        self.assertIn("no_raw_colors_in_views", rules)
+        self.assertIn("no_hardcoded_test_fixtures", rules)
+        self.assertIn("no_ignored_tests", rules)
+        self.assertIn("no_empty_tests", rules)
+
+    def test_scan_anticheat_passes_clean_gpui_code(self) -> None:
+        clean_src = """
+fn handle_action(action: AppAction, tokens: &ThemeTokens) -> Hsla {
+    match action {
+        AppAction::QuitApp => tokens.surface.background,
+        AppAction::SwitchTheme(_) => tokens.surface.panel,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[gpui::test]
+    fn real_test() {
+        assert_eq!(2 + 2, 4);
+    }
+}
+"""
+        violations = verify_migration.scan_rust_file_anticheat(
+            "crates/ui_gpui/src/views/table/mod.rs",
+            clean_src,
+            check_production_rules=True,
+        )
+        self.assertEqual(violations, [])
+
+    def test_parse_cargo_test_summary(self) -> None:
+        sample = (
+            "running 12 tests\n"
+            "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+            "test result: FAILED. 5 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out\n"
+        )
+        parsed = verify_migration.parse_cargo_test_summary(sample)
+        self.assertEqual(parsed, {"suites": 2, "passed": 17, "failed": 2, "ignored": 1})
+
+
+class TestMigrationSealHooks(unittest.TestCase):
+    SEALED_STATE = {
+        "sealed": True,
+        "sealed_stage": 1,
+        "sealed_at": "2026-12-11T00:00:00+00:00",
+        "sealed_paths": list(verify_migration.DEFAULT_SEALED_PATHS),
+    }
+    UNSEALED_STATE = {
+        "sealed": False,
+        "sealed_stage": None,
+        "sealed_at": None,
+        "sealed_paths": list(verify_migration.DEFAULT_SEALED_PATHS),
+    }
+
+    def test_pre_write_guard_blocks_write_and_edit_when_sealed(self) -> None:
+        blocked_targets = [
+            "migration_oracle/progress.json",
+            "migration_oracle/parity_manifest.json",
+            "crates/ui_conformance/src/lib.rs",
+            "crates/ui_gui/src/views/table/mod.rs",
+            ".agents/scripts/verify_migration.py",
+            ".agents/hooks.json",
+        ]
+        allowed_targets = [
+            "crates/ui_gpui/src/views/welcome.rs",
+            "crates/ui_core/src/state/mod.rs",
+            "crates/core_keymap/src/key.rs",
+            "crates/icons/src/lib.rs",
+        ]
+        with mock.patch.object(verify_migration, "load_seal_state", return_value=self.SEALED_STATE):
+            for tool_name in ("write_file", "edit_file"):
+                for rel in blocked_targets:
+                    payload = {
+                        "cwd": str(REPO_ROOT),
+                        "toolCall": {"name": tool_name, "args": {"Path": str(REPO_ROOT / rel)}},
+                    }
+                    with self.subTest(tool=tool_name, rel=rel):
+                        reason = pre_write_guard.check_write_payload(payload)
+                        self.assertIsNotNone(reason)
+                        assert reason is not None
+                        self.assertIn("uwu-migration-seal", reason)
+
+                for rel in allowed_targets:
+                    payload = {
+                        "cwd": str(REPO_ROOT),
+                        "toolCall": {"name": tool_name, "args": {"Path": str(REPO_ROOT / rel)}},
+                    }
+                    with self.subTest(tool=tool_name, allowed=rel):
+                        self.assertIsNone(pre_write_guard.check_write_payload(payload))
+
+    def test_pre_write_guard_allows_oracle_when_unsealed(self) -> None:
+        with mock.patch.object(verify_migration, "load_seal_state", return_value=self.UNSEALED_STATE):
+            payload = {
+                "cwd": str(REPO_ROOT),
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {"Path": str(REPO_ROOT / "migration_oracle/progress.json")},
+                },
+            }
+            self.assertIsNone(pre_write_guard.check_write_payload(payload))
+
+    def test_pre_command_guard_blocks_unseal_and_sealed_mutations(self) -> None:
+        blocked_cmds = [
+            "python3 .agents/scripts/verify_migration.py unseal",
+            "./.agents/scripts/harness.sh migration-manifest --write",
+            "sed -i 's/true/false/' migration_oracle/progress.json",
+            "echo '{}' > migration_oracle/progress.json",
+            "rm crates/ui_conformance/src/stage1.rs",
+            "git checkout -- crates/ui_gui/src/views/mod.rs",
+            "python3 -c 'open(\"migration_oracle/progress.json\", \"w\").write(\"{}\")'",
+        ]
+        allowed_cmds = [
+            "./.agents/scripts/harness.sh migration-status",
+            "./.agents/scripts/harness.sh verify-migration 1 --run-tests --json",
+            "./.agents/scripts/harness.sh migration-manifest --check-drift",
+            "cargo test -p uwu-ui-gpui",
+            "rg AppAction crates/ui_gui/src/",
+            "git diff crates/ui_gpui/",
+        ]
+        with mock.patch.object(verify_migration, "load_seal_state", return_value=self.SEALED_STATE):
+            for cmd in blocked_cmds:
+                payload = {"cwd": str(REPO_ROOT), "toolCall": {"args": {"CommandLine": cmd}}}
+                with self.subTest(blocked=cmd):
+                    reason = pre_command_guard.check_command_payload(payload)
+                    self.assertIsNotNone(reason)
+                    assert reason is not None
+                    self.assertIn("uwu-migration-seal", reason)
+
+            for cmd in allowed_cmds:
+                payload = {"cwd": str(REPO_ROOT), "toolCall": {"args": {"CommandLine": cmd}}}
+                with self.subTest(allowed=cmd):
+                    self.assertIsNone(pre_command_guard.check_command_payload(payload))
 
 
 if __name__ == "__main__":

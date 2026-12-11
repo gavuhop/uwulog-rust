@@ -1,0 +1,189 @@
+{
+  "schema_version": 1,
+  "ui_strategy": "pure-gpui",
+  "current_stage": 0,
+  "seal": {
+    "sealed": false,
+    "sealed_stage": null,
+    "sealed_at": null,
+    "sealed_paths": [
+      "migration_oracle/",
+      "crates/ui_conformance/",
+      "crates/ui_gui/",
+      ".agents/scripts/",
+      ".agents/hooks.json"
+    ]
+  },
+  "stages": [
+    {
+      "id": 0,
+      "slug": "foundation-and-oracle",
+      "name": "Foundation, ui_core Extraction, Keymap/Icons GPUI Feature & GPUI Skeleton",
+      "status": "not_started",
+      "min_executed_tests": 20,
+      "gates": {
+        "red_check": false,
+        "ast_anticheat": false,
+        "logic_tests": false,
+        "ux_tests": false,
+        "visual_audit": false,
+        "holdout_audit": false,
+        "human_smoke": false
+      },
+      "golden_scenarios": []
+    },
+    {
+      "id": 1,
+      "slug": "shell-theme-welcome-toasts",
+      "name": "Pure GPUI Shell, Tokio Bridge, Theme Engine, Primitives, Window Controls, Welcome & Toasts",
+      "status": "not_started",
+      "min_executed_tests": 15,
+      "gates": {
+        "red_check": false,
+        "ast_anticheat": false,
+        "logic_tests": false,
+        "ux_tests": false,
+        "visual_audit": false,
+        "holdout_audit": false,
+        "human_smoke": false
+      },
+      "golden_scenarios": [
+        "welcome_dark_1280x800",
+        "welcome_light_1280x800",
+        "welcome_min_800x500",
+        "toasts_stack_bottom_right"
+      ]
+    },
+    {
+      "id": 2,
+      "slug": "header-search-ime-autocomplete",
+      "name": "Header, Pure GPUI TextInput (IME + DSL Highlight), Autocomplete & Search History",
+      "status": "not_started",
+      "min_executed_tests": 20,
+      "gates": {
+        "red_check": false,
+        "ast_anticheat": false,
+        "logic_tests": false,
+        "ux_tests": false,
+        "visual_audit": false,
+        "holdout_audit": false,
+        "human_smoke": false
+      },
+      "golden_scenarios": [
+        "header_search_dsl_highlight",
+        "autocomplete_popup_open",
+        "search_history_popup_open"
+      ]
+    },
+    {
+      "id": 3,
+      "slug": "virtualized-log-table",
+      "name": "Pure GPUI uniform_list Log Table, Custom ScrollBar, Column Resize/Drag, Latch & Reverse Pagination",
+      "status": "not_started",
+      "min_executed_tests": 30,
+      "gates": {
+        "red_check": false,
+        "ast_anticheat": false,
+        "logic_tests": false,
+        "ux_tests": false,
+        "visual_audit": false,
+        "holdout_audit": false,
+        "human_smoke": false
+      },
+      "golden_scenarios": [
+        "table_1000_logs_ansi_highlight",
+        "table_unlatched_banner",
+        "table_raw_stream_tab",
+        "table_cell_context_menu",
+        "table_min_800x500"
+      ]
+    },
+    {
+      "id": 4,
+      "slug": "detail-inspector-workspace-switchers",
+      "name": "Log Detail Inspector, Project Picker, Container/Source Switcher & Main Menu",
+      "status": "not_started",
+      "min_executed_tests": 20,
+      "gates": {
+        "red_check": false,
+        "ast_anticheat": false,
+        "logic_tests": false,
+        "ux_tests": false,
+        "visual_audit": false,
+        "holdout_audit": false,
+        "human_smoke": false
+      },
+      "golden_scenarios": [
+        "detail_panel_clustered_fields",
+        "project_picker_open",
+        "source_switcher_containers",
+        "main_menu_with_theme_submenu"
+      ]
+    },
+    {
+      "id": 5,
+      "slug": "modals-and-keymap-customizer",
+      "name": "Launch, Columns, Keymap, Key Customizer & About Modals + Full Keybinding Parity",
+      "status": "not_started",
+      "min_executed_tests": 25,
+      "gates": {
+        "red_check": false,
+        "ast_anticheat": false,
+        "logic_tests": false,
+        "ux_tests": false,
+        "visual_audit": false,
+        "holdout_audit": false,
+        "human_smoke": false
+      },
+      "golden_scenarios": [
+        "launch_modal",
+        "columns_modal",
+        "keymap_modal",
+        "key_customizer_popup",
+        "about_modal"
+      ]
+    },
+    {
+      "id": 6,
+      "slug": "remote-servers-ecosystem",
+      "name": "Remote Servers Modal: Server List, Options, SSH Interactive AskPass, WSL, DevContainer & Folder Picker",
+      "status": "not_started",
+      "min_executed_tests": 20,
+      "gates": {
+        "red_check": false,
+        "ast_anticheat": false,
+        "logic_tests": false,
+        "ux_tests": false,
+        "visual_audit": false,
+        "holdout_audit": false,
+        "human_smoke": false
+      },
+      "golden_scenarios": [
+        "remote_servers_list",
+        "ssh_picker_interactive_askpass",
+        "wsl_picker",
+        "devcontainer_picker_inline_error",
+        "folder_picker"
+      ]
+    },
+    {
+      "id": 7,
+      "slug": "cutover-benchmarks-packaging",
+      "name": "Full Holdout Suite, Frame-Time/Idle Benchmarks, 6-Target CI Packaging & egui Removal",
+      "status": "not_started",
+      "min_executed_tests": 150,
+      "gates": {
+        "red_check": false,
+        "ast_anticheat": false,
+        "logic_tests": false,
+        "ux_tests": false,
+        "visual_audit": false,
+        "holdout_audit": false,
+        "human_smoke": false
+      },
+      "golden_scenarios": [
+        "all_golden_scenarios_regression"
+      ]
+    }
+  ]
+}

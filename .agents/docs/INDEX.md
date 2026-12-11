@@ -13,7 +13,8 @@ Chào mừng đến với trung tâm tài liệu kỹ thuật của **`uwulog-ru
 | [ARROW_ENGINE_AND_QUERY_DSL.md](ARROW_ENGINE_AND_QUERY_DSL.md) | Core Engine / Filter Developer | Cấu trúc `ArrowStorage`, `ActiveRecordBatchBuilder`, `DynamicColumnBuilder` (`Int64 -> Float64 -> String`), `BatchColumns`, `QueryCompiler`, và đặc tả cú pháp Filter DSL (`Expr`). |
 | [GUI_AND_KEYMAP_GUIDE.md](GUI_AND_KEYMAP_GUIDE.md) | Frontend / `egui` Developer | Kiến trúc `UwuGuiApp`, `WorkspaceManager`, `OverlayManager`, `GuiSession`, `theme::tokens`, Vector SVG Icons (`crates/icons`), Zed-style 4-layer Keymap (`crates/core_keymap`), và Headless GUI tests. |
 | [REMOTE_AGENT_PROTOCOL.md](REMOTE_AGENT_PROTOCOL.md) | Transport / Daemon Developer | Đặc tả `core_protocol` (`AGENT_READY_MARKER`, 4-byte BE Framing, `ClientEnvelope`/`ServerEnvelope`), `uwu-agent`, `SshTransport` & `WslTransport`. |
-| [AGENT_WORKFLOWS_AND_HARNESS.md](AGENT_WORKFLOWS_AND_HARNESS.md) | AI Agent & Maintainer | Sổ tay vận hành hệ sinh thái trong `.agents/`: Rules ([GEMINI.md](../rules/GEMINI.md)), AST Token-Optimizer ([ast_index.py](../scripts/ast_index.py)), Harness CLI, 7 Skills (gồm `uwu-feature-discovery`), 8 MCP Tools (`uwu-dev-mcp`), Hooks, và Multi-Agent `run_workflow`. |
+| [GPUI_MIGRATION_GUIDE.md](GPUI_MIGRATION_GUIDE.md) | GPUI Migrator, Auditor, AI Agent | Lộ trình 8 giai đoạn migrate sang **thuần `gpui`**, kho đối chiếu `migration_oracle/`, 4 tầng kiểm thử độc lập, 7 khóa chống AI bịp (Seal Lock) và vòng lặp tự sửa khép kín. |
+| [AGENT_WORKFLOWS_AND_HARNESS.md](AGENT_WORKFLOWS_AND_HARNESS.md) | AI Agent & Maintainer | Sổ tay vận hành hệ sinh thái trong `.agents/`: Rules ([GEMINI.md](../rules/GEMINI.md)), AST Token-Optimizer ([ast_index.py](../scripts/ast_index.py)), Harness CLI, 8 Skills (gồm `uwu-feature-discovery`, `uwu-gpui-migration`), 8 MCP Tools (`uwu-dev-mcp`), Hooks, và Multi-Agent `run_workflow`. |
 
 ---
 
@@ -30,6 +31,10 @@ Chào mừng đến với trung tâm tài liệu kỹ thuật của **`uwulog-ru
 ./.agents/scripts/harness.sh check-arch
 ./.agents/scripts/harness.sh test-tier <0|1|2|3|4|all>
 ./.agents/scripts/harness.sh verify
+
+# Theo dõi & kiểm chứng tiến độ GPUI Migration
+./.agents/scripts/harness.sh migration-status
+./.agents/scripts/harness.sh verify-migration <stage> --run-tests
 
 # Build tối ưu cho phát triển local (< 1s incremental)
 cargo build --profile release-dev
