@@ -6,7 +6,7 @@ use super::helpers::{
     RemoteListRowProps, RemoteRowClickHandler,
 };
 use super::types::FolderPickerState;
-use crate::components::ui::{TextInput, TextInputPaintHandler, TextInputState};
+use crate::components::ui::{TextInput, TextInputEntity, TextInputPaintHandler, TextInputState};
 use crate::theme::{ui_rem, GpuiTheme};
 use gpui::{
     div, px, AnyElement, App, InteractiveElement, IntoElement, ParentElement,
@@ -54,6 +54,7 @@ pub struct FolderPickerCallbacks {
     pub on_open_dir: Option<FolderOpenCallback>,
     pub on_back: Option<FolderBackCallback>,
     pub on_path_paint: Option<TextInputPaintHandler>,
+    pub path_input_entity: Option<gpui::Entity<TextInputEntity>>,
 }
 
 /// Renders the Remote Folder Picker subview (stateless smoke-render wrapper).
@@ -190,13 +191,19 @@ pub fn render_folder_picker_subview_interactive(
         ));
     }
 
+    let path_el = if let Some(entity) = callbacks.path_input_entity {
+        entity.into_any_element()
+    } else {
+        path_field.render(path_input, true, theme)
+    };
+
     let mut root = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(ui_rem(6.0))
         .child(header)
-        .child(path_field.render(path_input, true, theme))
+        .child(path_el)
         .child(div().w_full().h(px(1.0)).bg(theme.borders.border_subtle));
 
     if is_loading && total_items > 0 {

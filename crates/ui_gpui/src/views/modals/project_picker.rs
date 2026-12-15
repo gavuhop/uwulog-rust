@@ -1,14 +1,14 @@
 //! Pure GPUI Zed-style Project Picker popup (Stage 4).
 
 use crate::components::ui::{
-    AppButton, ButtonVariant, IconButton, PopoverContainer, TextInput, TextInputPaintHandler,
-    TextInputState, BUTTON_HEIGHT_NORMAL,
+    AppButton, ButtonVariant, IconButton, PopoverContainer, TextInput, TextInputEntity,
+    TextInputPaintHandler, TextInputState, BUTTON_HEIGHT_NORMAL,
 };
 use crate::theme::{GpuiTheme, StyledTypography};
 use crate::views::TITLEBAR_HEIGHT;
 use gpui::{
-    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, Bounds, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -33,6 +33,8 @@ pub struct ProjectPickerCallbacks {
     pub on_action: Option<ProjectPickerActionCallback>,
     pub on_dismiss: Option<ProjectPickerDismissCallback>,
     pub on_search_paint: Option<TextInputPaintHandler>,
+    pub search_input_entity: Option<gpui::Entity<TextInputEntity>>,
+    pub anchor_bounds: Option<Bounds<Pixels>>,
 }
 
 /// Summary descriptor of an open session displayed in the "This Window" section.
@@ -484,12 +486,18 @@ pub fn render_project_picker_popup_interactive(
         });
     }
 
+    let search_el = if let Some(entity) = callbacks.search_input_entity {
+        entity.into_any_element()
+    } else {
+        search_field.render(search_input, true, theme)
+    };
+
     let body = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(search_field.render(search_input, true, theme))
+        .child(search_el)
         .child(div().w_full().h(px(1.0)).bg(theme.borders.border_subtle))
         .child(
             div()
@@ -521,6 +529,7 @@ pub fn render_project_picker_popup_interactive(
 
     let mut popover =
         PopoverContainer::new("zed-project-picker-popup", 34.0, TITLEBAR_HEIGHT + 4.0)
+            .anchor_bounds(callbacks.anchor_bounds)
             .width(PICKER_WIDTH)
             .max_height(PICKER_MAX_HEIGHT)
             .backdrop_top(TITLEBAR_HEIGHT);

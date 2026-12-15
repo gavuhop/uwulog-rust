@@ -103,8 +103,10 @@ pub fn render_log_counter(session: &GuiSession, theme: &GpuiTheme) -> AnyElement
         .whitespace_nowrap()
         .child(
             CountBadge::new(model.text)
+                .id("header-log-counter-badge")
                 .flat()
                 .text_color(color)
+                .tooltip(model.tooltip)
                 .render(theme),
         )
         .into_any_element()

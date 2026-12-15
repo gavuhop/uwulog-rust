@@ -4,7 +4,7 @@ use super::helpers::{
     calculate_adaptive_scroll_height, render_remote_empty_state, render_remote_list_row,
     render_remote_section_title, RemoteListRowProps,
 };
-use crate::components::ui::{TextInput, TextInputPaintHandler, TextInputState};
+use crate::components::ui::{TextInput, TextInputEntity, TextInputPaintHandler, TextInputState};
 use crate::theme::{ui_rem, GpuiTheme};
 use gpui::{
     div, px, AnyElement, App, InteractiveElement, IntoElement, ParentElement,
@@ -45,6 +45,7 @@ pub type ServerListSelectCallback = Rc<dyn Fn(ServerListAction, &mut Window, &mu
 pub struct RemoteListCallbacks {
     pub on_select: Option<ServerListSelectCallback>,
     pub on_search_paint: Option<TextInputPaintHandler>,
+    pub search_input_entity: Option<gpui::Entity<TextInputEntity>>,
 }
 
 /// Collects top-level connect actions and saved SSH/WSL/Docker connections filtered case-insensitively.
@@ -290,12 +291,18 @@ pub fn render_remote_list_subview_interactive(
         }
     }
 
+    let search_el = if let Some(entity) = callbacks.search_input_entity {
+        entity.into_any_element()
+    } else {
+        search_field.render(search_input, true, theme)
+    };
+
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(ui_rem(6.0))
-        .child(search_field.render(search_input, true, theme))
+        .child(search_el)
         .child(div().w_full().h(px(1.0)).bg(theme.borders.border_subtle))
         .child(list_container)
         .into_any_element()

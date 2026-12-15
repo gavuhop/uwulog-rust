@@ -10,18 +10,21 @@ pub mod welcome;
 
 pub use detail::{
     cluster_log_fields, extract_parsed_fields, render_detail, render_detail_interactive,
-    DetailCallbacks, DETAIL_DEFAULT_WIDTH, DETAIL_MAX_WIDTH, DETAIL_MIN_WIDTH,
+    DetailCallbacks, DetailInspectorEvent, DetailInspectorView, DETAIL_DEFAULT_WIDTH,
+    DETAIL_MAX_WIDTH, DETAIL_MIN_WIDTH,
 };
 pub use header::window_controls::{
     render_resize_borders, render_titlebar_chrome, render_titlebar_chrome_interactive,
     CaptionButtonType, WindowCloseCallback, WindowControlsPlatform, TITLEBAR_HEIGHT,
     WINDOW_CONTROL_BTN_HEIGHT, WINDOW_CONTROL_BTN_WIDTH,
 };
-pub use header::{render_header, render_header_interactive, HeaderActionCallback};
+pub use header::{
+    render_header, render_header_interactive, HeaderActionCallback, TitleBarEvent, TitleBarView,
+};
 pub use table::{
     compute_scrollbar_geometry, render_log_table, render_log_table_live,
-    should_trigger_reverse_pagination, OpenCellContextMenu, ScrollbarGeometry, TabScrollState,
-    TableCallbacks, TableSessionScrollState, TABLE_ROW_HEIGHT,
+    should_trigger_reverse_pagination, LogTableEvent, LogTableView, OpenCellContextMenu,
+    ScrollbarGeometry, TabScrollState, TableCallbacks, TableSessionScrollState, TABLE_ROW_HEIGHT,
 };
 pub use toasts::{
     build_buffer_overflow_toast, build_field_collision_toast, format_collision_summary,
@@ -41,21 +44,21 @@ use crate::components::history_popup::{
     render_history_popup_interactive, HistoryClearCallback, HistorySelectCallback,
 };
 use crate::components::menu_popup::{render_main_menu_popup_interactive, MainMenuCallbacks};
-use crate::components::ui::{TextInputPaintHandler, TextInputState};
+use crate::components::ui::{TextInputEntity, TextInputPaintHandler, TextInputState};
 use crate::theme::GpuiTheme;
 use gpui::{
-    div, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
-    Window,
+    div, AnyElement, App, Bounds, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, Styled, Window,
 };
 use header::devcontainer::render_source_switcher_empty_popup;
-use header::render_header_with_paint;
+use header::{render_header_with_paint, HeaderTriggerBounds};
 use modals::about::render_about_modal_interactive;
 use modals::columns::{render_columns_modal_interactive, ColumnsModalCallbacks};
 use modals::keymap::{render_keymap_modal_interactive, KeymapModalCallbacks, KeymapModalState};
 use modals::launch::{render_launch_modal_interactive, LaunchModalCallbacks, LaunchModalInputs};
 use modals::project_picker::{render_project_picker_popup_interactive, ProjectPickerCallbacks};
 use std::rc::Rc;
-use uwu_core_keymap::KeymapManager;
+use uwu_core_keymap::{KeyContext, KeymapManager};
 use uwu_core_workspace::{SourceConfig, WorkspaceStore};
 use uwu_ui_core::overlay::{OverlayLayer, OverlayStack};
 use uwu_ui_core::session::GuiSession;
@@ -71,6 +74,7 @@ pub struct ShellCallbacks {
     pub on_welcome_action: Option<WelcomeActionCallback>,
     pub on_header_action: Option<HeaderActionCallback>,
     pub on_search_input_paint: Option<TextInputPaintHandler>,
+    pub search_input_entity: Option<gpui::Entity<TextInputEntity>>,
     pub on_body_click: Option<OverlayDismissCallback>,
     pub on_autocomplete_select: Option<AutocompleteSelectCallback>,
     pub on_history_select: Option<HistorySelectCallback>,
@@ -81,9 +85,14 @@ pub struct ShellCallbacks {
     pub on_toast_dismiss: Option<ToastDismissCallback>,
     pub table_content: Option<AnyElement>,
     pub detail_content: Option<AnyElement>,
+    pub header_content: Option<AnyElement>,
     pub cell_context_menu: Option<AnyElement>,
     pub field_context_menu: Option<AnyElement>,
     pub overlay_content: Option<AnyElement>,
+    pub table_focus_handle: Option<gpui::FocusHandle>,
+    pub detail_focus_handle: Option<gpui::FocusHandle>,
+    pub modal_focus_handle: Option<gpui::FocusHandle>,
+    pub(crate) header_trigger_bounds: HeaderTriggerBounds,
 }
 
 /// Active header & search state passed into [`render_shell_body_interactive`].
@@ -94,6 +103,7 @@ pub struct ShellSearchView<'a> {
     pub is_columns_open: bool,
     pub is_source_switcher_open: bool,
     pub is_remote_servers_open: bool,
+    pub search_input_bounds: Option<Bounds<Pixels>>,
 }
 
 /// Renders an overlay shell frame for the currently active top [`OverlayLayer`].
@@ -265,6 +275,7 @@ pub fn render_shell_body(
         is_columns_open: top_overlay == Some(OverlayLayer::ColumnsModal),
         is_source_switcher_open: top_overlay == Some(OverlayLayer::SourceSwitcher),
         is_remote_servers_open: top_overlay == Some(OverlayLayer::RemoteServersModal),
+        search_input_bounds: None,
     };
     render_shell_body_interactive(
         platform,
@@ -301,31 +312,70 @@ pub fn render_shell_body_interactive(
         .get(search_view.active_session_index)
         .or_else(|| sessions.first());
 
-    let top_bar = render_header_with_paint(
-        platform,
-        active_session,
-        search_view.search_input,
-        search_view.search_focused,
-        search_view.is_columns_open,
-        search_view.is_source_switcher_open,
-        search_view.is_remote_servers_open,
-        is_maximized,
-        is_window_active,
-        theme,
-        callbacks.on_header_action,
-        callbacks.on_window_close,
-        callbacks.on_search_input_paint,
-    );
+    let top_bar = callbacks.header_content.unwrap_or_else(|| {
+        render_header_with_paint(
+            platform,
+            active_session,
+            search_view.search_input,
+            search_view.search_focused,
+            search_view.is_columns_open,
+            search_view.is_source_switcher_open,
+            search_view.is_remote_servers_open,
+            is_maximized,
+            is_window_active,
+            theme,
+            callbacks.on_header_action,
+            callbacks.on_window_close,
+            callbacks.on_search_input_paint,
+            callbacks.search_input_entity,
+            callbacks.header_trigger_bounds,
+        )
+    });
+
+    let wrap_table_region =
+        |raw_table_el: AnyElement, table_focus_handle: Option<&gpui::FocusHandle>| -> AnyElement {
+            let mut region = div()
+                .id("shell-table-region")
+                .debug_selector(|| "shell-table-region".to_string())
+                .key_context(KeyContext::Table.gpui_context_name())
+                .size_full()
+                .overflow_hidden();
+            if let Some(handle) = table_focus_handle {
+                let focus_target = handle.clone();
+                region = region.track_focus(handle).on_mouse_down(
+                    MouseButton::Left,
+                    move |_, window, cx| {
+                        window.focus(&focus_target, cx);
+                    },
+                );
+            }
+            region.child(raw_table_el).into_any_element()
+        };
 
     let content = if let Some(session) = active_session {
-        let table_el = callbacks
+        let raw_table_el = callbacks
             .table_content
             .unwrap_or_else(|| render_log_table(session, session.view.active_tab, theme));
+        let table_el = wrap_table_region(raw_table_el, callbacks.table_focus_handle.as_ref());
         let detail_el = callbacks
             .detail_content
             .or_else(|| render_detail(session, theme));
 
         if let Some(detail_panel) = detail_el {
+            let mut detail_region = div()
+                .id("shell-detail-region")
+                .debug_selector(|| "shell-detail-region".to_string())
+                .h_full()
+                .flex_shrink_0();
+            if let Some(ref handle) = callbacks.detail_focus_handle {
+                let focus_target = handle.clone();
+                detail_region = detail_region.track_focus(handle).on_mouse_down(
+                    MouseButton::Left,
+                    move |_, window, cx| {
+                        window.focus(&focus_target, cx);
+                    },
+                );
+            }
             div()
                 .size_full()
                 .flex()
@@ -339,13 +389,13 @@ pub fn render_shell_body_interactive(
                         .overflow_hidden()
                         .child(table_el),
                 )
-                .child(detail_panel)
+                .child(detail_region.child(detail_panel))
                 .into_any_element()
         } else {
             table_el
         }
     } else if let Some(table_el) = callbacks.table_content {
-        table_el
+        wrap_table_region(table_el, callbacks.table_focus_handle.as_ref())
     } else {
         render_welcome_view_interactive(store, theme, callbacks.on_welcome_action)
     };
@@ -376,14 +426,22 @@ pub fn render_shell_body_interactive(
     // Search popups (Autocomplete takes priority over Search History when both could be visible)
     if let Some(session) = active_session {
         if top_overlay.is_none() {
-            let (anchor_x, popup_w) = match viewport_size {
-                Some((vw, _)) => (
-                    (vw * 0.24).clamp(160.0, 260.0),
-                    (vw * 0.42).clamp(240.0, 460.0),
-                ),
-                None => (220.0, 380.0),
+            let anchor = if let Some(bounds) = search_view.search_input_bounds {
+                Some((
+                    f32::from(bounds.left()),
+                    f32::from(bounds.bottom()) + 4.0,
+                    f32::from(bounds.size.width).max(180.0),
+                ))
+            } else {
+                let (anchor_x, popup_w) = match viewport_size {
+                    Some((vw, _)) => (
+                        (vw * 0.24).clamp(160.0, 260.0),
+                        (vw * 0.42).clamp(240.0, 460.0),
+                    ),
+                    None => (220.0, 380.0),
+                };
+                Some((anchor_x, TITLEBAR_HEIGHT + 6.0, popup_w))
             };
-            let anchor = Some((anchor_x, TITLEBAR_HEIGHT + 6.0, popup_w));
 
             if let Some(ac_popup) = render_autocomplete_popup_interactive(
                 session,
@@ -429,7 +487,19 @@ pub fn render_shell_body_interactive(
                 callbacks.on_overlay_dismiss,
             )
         });
-        container = container.child(overlay_el);
+        let overlay_ctx = match layer {
+            OverlayLayer::RemoteServersModal => KeyContext::RemoteServers,
+            _ => KeyContext::Modal,
+        };
+        let mut modal_region = div()
+            .id("shell-modal-region")
+            .absolute()
+            .inset_0()
+            .key_context(overlay_ctx.gpui_context_name());
+        if let Some(ref handle) = callbacks.modal_focus_handle {
+            modal_region = modal_region.track_focus(handle);
+        }
+        container = container.child(modal_region.child(overlay_el));
     }
 
     if !visible_toasts.is_empty() {

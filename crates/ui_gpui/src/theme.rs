@@ -186,3 +186,16 @@ pub fn switch_gpui_theme(id: &str) -> Option<GpuiTheme> {
         None
     }
 }
+
+/// Global GPUI theme stored in `App` globals so `RenderOnce` components can resolve the active theme.
+#[derive(Clone)]
+pub struct GlobalGpuiTheme(pub GpuiTheme);
+
+impl gpui::Global for GlobalGpuiTheme {}
+
+/// Resolves the active [`GpuiTheme`] from `App` globals, falling back to [`active_gpui_theme()`].
+pub fn theme_from_cx(cx: &gpui::App) -> GpuiTheme {
+    cx.try_global::<GlobalGpuiTheme>()
+        .map(|g| g.0.clone())
+        .unwrap_or_else(active_gpui_theme)
+}

@@ -6,12 +6,15 @@ pub mod text_box;
 use crate::components::ui::card::render_titled_card;
 use crate::components::ui::{AppButton, ButtonVariant, IconButton, TabButton};
 use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
+use crate::GpuiShellRoot;
 use fields::{
     render_kv_field_interactive, render_meta_field_interactive, FieldContextMenuOpenCallback,
+    OpenFieldContextMenu,
 };
 use gpui::{
-    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, Context, Empty, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    StatefulInteractiveElement, Styled, WeakEntity, Window,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -43,6 +46,94 @@ pub struct DetailCallbacks {
     pub on_toggle_beauty: Option<DetailBeautyToggleCallback>,
     pub on_copy_payload: Option<DetailCopyPayloadCallback>,
     pub on_resize_start: Option<DetailResizeStartCallback>,
+}
+
+/// Events emitted by [`DetailInspectorView`] to [`GpuiShellRoot`].
+#[derive(Debug, Clone)]
+pub enum DetailInspectorEvent {
+    Action(AppAction),
+    OpenFieldContextMenu(OpenFieldContextMenu),
+    ToggleBeauty(bool),
+    CopyPayload(String),
+    BeginResize(f32),
+}
+
+/// Independent GPUI Entity for the Log Detail Inspector panel.
+pub struct DetailInspectorView {
+    shell: WeakEntity<GpuiShellRoot>,
+    focus_handle: FocusHandle,
+}
+
+impl DetailInspectorView {
+    pub fn new(shell: WeakEntity<GpuiShellRoot>, cx: &mut Context<Self>) -> Self {
+        Self {
+            shell,
+            focus_handle: cx.focus_handle(),
+        }
+    }
+}
+
+impl EventEmitter<DetailInspectorEvent> for DetailInspectorView {}
+
+impl Focusable for DetailInspectorView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for DetailInspectorView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(shell_entity) = self.shell.upgrade() else {
+            return Empty.into_any_element();
+        };
+        let shell = shell_entity.read(cx);
+        let Some(session) = shell.active_session() else {
+            return Empty.into_any_element();
+        };
+        let panel_width = (shell.last_viewport_width() * session.view.shared.inspector.width_ratio)
+            .clamp(DETAIL_MIN_WIDTH, DETAIL_MAX_WIDTH);
+        let theme = shell.theme();
+
+        let weak_act = cx.entity().downgrade();
+        let weak_ctx = cx.entity().downgrade();
+        let weak_beauty = cx.entity().downgrade();
+        let weak_copy = cx.entity().downgrade();
+        let weak_resize = cx.entity().downgrade();
+
+        render_detail_interactive(
+            session,
+            panel_width,
+            theme,
+            DetailCallbacks {
+                on_action: Some(Rc::new(move |action, _window, cx| {
+                    let _ = weak_act.update(cx, |_, cx| {
+                        cx.emit(DetailInspectorEvent::Action(action));
+                    });
+                })),
+                on_field_context_menu: Some(Rc::new(move |menu, _window, cx| {
+                    let _ = weak_ctx.update(cx, |_, cx| {
+                        cx.emit(DetailInspectorEvent::OpenFieldContextMenu(menu));
+                    });
+                })),
+                on_toggle_beauty: Some(Rc::new(move |beauty, _window, cx| {
+                    let _ = weak_beauty.update(cx, |_, cx| {
+                        cx.emit(DetailInspectorEvent::ToggleBeauty(beauty));
+                    });
+                })),
+                on_copy_payload: Some(Rc::new(move |payload, _window, cx| {
+                    let _ = weak_copy.update(cx, |_, cx| {
+                        cx.emit(DetailInspectorEvent::CopyPayload(payload));
+                    });
+                })),
+                on_resize_start: Some(Rc::new(move |px_x, _window, cx| {
+                    let _ = weak_resize.update(cx, |_, cx| {
+                        cx.emit(DetailInspectorEvent::BeginResize(px_x));
+                    });
+                })),
+            },
+        )
+        .unwrap_or_else(|| Empty.into_any_element())
+    }
 }
 
 /// Groups dotted log fields by their first-appearance prefix while preserving natural order
@@ -142,7 +233,8 @@ pub fn render_detail_interactive(
             ButtonVariant::Selected
         } else {
             ButtonVariant::Default
-        });
+        })
+        .tooltip("Highlight Row");
     if let Some(ref cb) = callbacks.on_action {
         let cb = Rc::clone(cb);
         hl_btn = hl_btn.on_click(move |_, window, cx| {
@@ -152,15 +244,16 @@ pub fn render_detail_interactive(
     header_actions = header_actions.child(hl_btn.render(theme));
 
     if is_query_active {
-        let ctx_label = if is_unfiltered_tab {
-            "Back to main"
+        let (ctx_label, ctx_tooltip) = if is_unfiltered_tab {
+            ("Back to main", "Back to Main")
         } else {
-            "View context"
+            ("View context", "View Raw Context")
         };
         let mut ctx_btn = AppButton::new("detail-view-context-btn")
             .label(ctx_label)
             .small()
-            .variant(ButtonVariant::Default);
+            .variant(ButtonVariant::Default)
+            .tooltip(ctx_tooltip);
         if let Some(ref cb) = callbacks.on_action {
             let cb = Rc::clone(cb);
             ctx_btn = ctx_btn.on_click(move |_, window, cx| {
@@ -172,7 +265,8 @@ pub fn render_detail_interactive(
 
     let mut close_btn = IconButton::new("detail-close-btn", IconName::Close)
         .size(22.0)
-        .variant(ButtonVariant::Ghost);
+        .variant(ButtonVariant::Ghost)
+        .tooltip("Close Inspector");
     if let Some(ref cb) = callbacks.on_action {
         let cb = Rc::clone(cb);
         close_btn = close_btn.on_click(move |_, window, cx| {
@@ -354,7 +448,8 @@ pub fn render_detail_interactive(
         .label(copy_label)
         .icon(IconName::Copy)
         .small()
-        .variant(ButtonVariant::Default);
+        .variant(ButtonVariant::Default)
+        .tooltip(copy_label);
     if let Some(ref copy_cb) = callbacks.on_copy_payload {
         let cb = Rc::clone(copy_cb);
         let copy_text = payload_text.clone();

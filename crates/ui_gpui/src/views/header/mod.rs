@@ -7,21 +7,25 @@ pub mod toolbar;
 pub mod window_controls;
 
 use crate::components::ui::{
-    AppButton, ButtonVariant, IconButton, TabButton, TextInputPaintHandler, TextInputState,
-    BUTTON_HEIGHT_SMALL,
+    tooltip_view, track_element_bounds, AppButton, ButtonVariant, IconButton, TabButton,
+    TextInputEntity, TextInputPaintHandler, TextInputState, BUTTON_HEIGHT_SMALL,
 };
 use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
+use crate::GpuiShellRoot;
 use counter::render_log_counter;
 use gpui::{
-    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea,
+    div, px, AnyElement, App, Bounds, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, WindowControlArea,
 };
 use search_bar::render_search_bar_with_paint;
+use std::cell::Cell;
 use std::rc::Rc;
 use toolbar::render_toolbar_interactive;
 use uwu_core_workspace::RemoteConnectionOptions;
 use uwu_icons::{gpui_svg, IconName};
 use uwu_ui_core::actions::AppAction;
+use uwu_ui_core::overlay::OverlayLayer;
 use uwu_ui_core::session::GuiSession;
 use uwu_ui_core::state::ActiveTab;
 use window_controls::{
@@ -73,6 +77,114 @@ fn render_header_drag_spacer(id: &'static str, width: f32) -> AnyElement {
         .into_any_element()
 }
 
+/// Optional bounds cells updated during header prepaint for dynamic popover anchoring.
+#[derive(Clone, Default)]
+pub struct HeaderTriggerBounds {
+    pub menu_button: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+    pub project_button: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+    pub docker_switcher_button: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+}
+
+/// Events emitted by [`TitleBarView`] to [`GpuiShellRoot`].
+#[derive(Debug, Clone)]
+pub enum TitleBarEvent {
+    Action(AppAction),
+    WindowClose,
+}
+
+/// Independent GPUI Entity for the top TitleBar & Header chrome.
+pub struct TitleBarView {
+    shell: WeakEntity<GpuiShellRoot>,
+    focus_handle: FocusHandle,
+    trigger_bounds: HeaderTriggerBounds,
+}
+
+impl TitleBarView {
+    pub fn new(shell: WeakEntity<GpuiShellRoot>, cx: &mut Context<Self>) -> Self {
+        Self {
+            shell,
+            focus_handle: cx.focus_handle(),
+            trigger_bounds: HeaderTriggerBounds {
+                menu_button: Some(Rc::new(Cell::new(None))),
+                project_button: Some(Rc::new(Cell::new(None))),
+                docker_switcher_button: Some(Rc::new(Cell::new(None))),
+            },
+        }
+    }
+
+    pub fn trigger_bounds(&self) -> &HeaderTriggerBounds {
+        &self.trigger_bounds
+    }
+
+    pub fn menu_button_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.trigger_bounds
+            .menu_button
+            .as_ref()
+            .and_then(|c| c.get())
+    }
+
+    pub fn project_button_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.trigger_bounds
+            .project_button
+            .as_ref()
+            .and_then(|c| c.get())
+    }
+
+    pub fn docker_switcher_button_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.trigger_bounds
+            .docker_switcher_button
+            .as_ref()
+            .and_then(|c| c.get())
+    }
+}
+
+impl EventEmitter<TitleBarEvent> for TitleBarView {}
+
+impl Focusable for TitleBarView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for TitleBarView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(shell_entity) = self.shell.upgrade() else {
+            return Empty.into_any_element();
+        };
+        let shell = shell_entity.read(cx);
+        let is_maximized = window.is_maximized();
+        let is_window_active = window.is_window_active();
+        let weak_act = cx.entity().downgrade();
+        let weak_close = cx.entity().downgrade();
+
+        render_header_with_paint(
+            shell.platform(),
+            shell.active_session(),
+            shell.search_input(),
+            shell.is_search_focused(),
+            shell.overlays().is_open(OverlayLayer::ColumnsModal),
+            shell.overlays().is_open(OverlayLayer::SourceSwitcher),
+            shell.overlays().is_open(OverlayLayer::RemoteServersModal),
+            is_maximized,
+            is_window_active,
+            shell.theme(),
+            Some(Rc::new(move |action, _window, cx| {
+                let _ = weak_act.update(cx, |_, cx| {
+                    cx.emit(TitleBarEvent::Action(action));
+                });
+            })),
+            Some(Rc::new(move |_window, cx| {
+                let _ = weak_close.update(cx, |_, cx| {
+                    cx.emit(TitleBarEvent::WindowClose);
+                });
+            })),
+            None,
+            Some(shell.search_input_entity().clone()),
+            self.trigger_bounds.clone(),
+        )
+    }
+}
+
 /// Renders the interactive pure GPUI header bar with wired window controls, menus, search bar, and toolbar.
 #[allow(clippy::too_many_arguments)]
 pub fn render_header_interactive(
@@ -101,10 +213,12 @@ pub fn render_header_interactive(
         on_action,
         on_window_close,
         None,
+        None,
+        HeaderTriggerBounds::default(),
     )
 }
 
-/// Renders the interactive header bar with an optional paint-phase hook for search input IME registration.
+/// Renders the interactive header bar with an optional paint-phase hook or `Entity<TextInputEntity>`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_header_with_paint(
     platform: WindowControlsPlatform,
@@ -120,6 +234,8 @@ pub(crate) fn render_header_with_paint(
     on_action: Option<HeaderActionCallback>,
     on_window_close: Option<WindowCloseCallback>,
     on_search_input_paint: Option<TextInputPaintHandler>,
+    search_input_entity: Option<Entity<TextInputEntity>>,
+    trigger_bounds: HeaderTriggerBounds,
 ) -> AnyElement {
     let Some(session) = session else {
         let (pad_left, pad_right) = platform.titlebar_padding();
@@ -151,26 +267,34 @@ pub(crate) fn render_header_with_paint(
 
         let mut menu_btn = IconButton::new("header-menu-btn", IconName::Menu)
             .size(24.0)
-            .variant(ButtonVariant::Ghost);
+            .variant(ButtonVariant::Ghost)
+            .tooltip("Main Menu");
         if let Some(ref cb) = on_action {
             let cb = Rc::clone(cb);
             menu_btn = menu_btn.on_click(move |_, window, cx| {
                 cb(AppAction::ToggleMainMenu, window, cx);
             });
         }
-        left_cluster = left_cluster.child(menu_btn.render(theme));
+        left_cluster = left_cluster.child(track_element_bounds(
+            menu_btn.render(theme),
+            trigger_bounds.menu_button.clone(),
+        ));
 
         let mut no_proj_btn = AppButton::new("header-project-btn")
             .label("No Project Open")
             .small()
-            .variant(ButtonVariant::Ghost);
+            .variant(ButtonVariant::Ghost)
+            .tooltip("Switch Project / Workspace");
         if let Some(ref cb) = on_action {
             let cb = Rc::clone(cb);
             no_proj_btn = no_proj_btn.on_click(move |_, window, cx| {
                 cb(AppAction::ToggleProjectPicker, window, cx);
             });
         }
-        left_cluster = left_cluster.child(no_proj_btn.render(theme));
+        left_cluster = left_cluster.child(track_element_bounds(
+            no_proj_btn.render(theme),
+            trigger_bounds.project_button.clone(),
+        ));
 
         bar = bar.child(left_cluster);
 
@@ -227,14 +351,18 @@ pub(crate) fn render_header_with_paint(
 
     let mut menu_btn = IconButton::new("header-menu-btn", IconName::Menu)
         .size(24.0)
-        .variant(ButtonVariant::Ghost);
+        .variant(ButtonVariant::Ghost)
+        .tooltip("Main Menu");
     if let Some(ref cb) = on_action {
         let cb = Rc::clone(cb);
         menu_btn = menu_btn.on_click(move |_, window, cx| {
             cb(AppAction::ToggleMainMenu, window, cx);
         });
     }
-    left_cluster = left_cluster.child(menu_btn.render(theme));
+    left_cluster = left_cluster.child(track_element_bounds(
+        menu_btn.render(theme),
+        trigger_bounds.menu_button.clone(),
+    ));
 
     let mut has_breadcrumb_item = false;
     if let Some(remote) = session.session.location.as_remote() {
@@ -323,6 +451,7 @@ pub(crate) fn render_header_with_paint(
         let mut proj_btn = div()
             .id("header-project-btn")
             .debug_selector(|| "header-project-btn".to_string())
+            .tooltip(tooltip_view("Switch Project / Workspace"))
             .flex_shrink_0()
             .h(ui_rem(BUTTON_HEIGHT_SMALL))
             .max_w(px(120.0))
@@ -360,14 +489,18 @@ pub(crate) fn render_header_with_paint(
                 cb(AppAction::ToggleProjectPicker, window, cx);
             });
         }
-        left_cluster = left_cluster.child(proj_btn);
+        left_cluster = left_cluster.child(track_element_bounds(
+            proj_btn.into_any_element(),
+            trigger_bounds.project_button.clone(),
+        ));
     }
 
-    if let Some(switcher_pill) = devcontainer::render_docker_source_switcher_pill_interactive(
+    if let Some(switcher_pill) = devcontainer::render_docker_source_switcher_pill_with_bounds(
         session,
         is_source_switcher_open,
         theme,
         on_action.clone(),
+        trigger_bounds.docker_switcher_button.clone(),
     ) {
         left_cluster = left_cluster.child(switcher_pill);
     }
@@ -380,7 +513,8 @@ pub(crate) fn render_header_with_paint(
         "header-tab-main",
         if is_filtering { "Filtered" } else { "Main" },
         is_filtered_tab,
-    );
+    )
+    .tooltip("Filtered Logs");
     if let Some(ref cb) = on_action {
         let cb = Rc::clone(cb);
         main_tab = main_tab.on_click(move |_, window, cx| {
@@ -390,7 +524,7 @@ pub(crate) fn render_header_with_paint(
     left_cluster = left_cluster.child(main_tab.render(theme));
 
     if is_filtering {
-        let mut raw_tab = TabButton::new("header-tab-raw", "Raw", is_raw_tab);
+        let mut raw_tab = TabButton::new("header-tab-raw", "Raw", is_raw_tab).tooltip("Raw Stream");
         if let Some(ref cb) = on_action {
             let cb = Rc::clone(cb);
             raw_tab = raw_tab.on_click(move |_, window, cx| {
@@ -422,6 +556,7 @@ pub(crate) fn render_header_with_paint(
                 theme,
                 on_action.clone(),
                 on_search_input_paint,
+                search_input_entity,
             )),
     );
 

@@ -5,7 +5,7 @@ use super::helpers::{
 };
 use super::types::{ServerOptionAction, ServerOptionItem, ServerOptionsState};
 use crate::components::ui::{
-    AppButton, ButtonVariant, TextInput, TextInputPaintHandler, TextInputState,
+    AppButton, ButtonVariant, TextInput, TextInputEntity, TextInputPaintHandler, TextInputState,
 };
 use crate::theme::{ui_rem, GpuiTheme};
 use gpui::{div, px, AnyElement, App, IntoElement, ParentElement, Styled, Window};
@@ -25,6 +25,7 @@ pub struct ServerOptionsCallbacks {
     pub on_save_nickname: Option<ServerOptionUnitCallback>,
     pub on_cancel_nickname: Option<ServerOptionUnitCallback>,
     pub on_nickname_paint: Option<TextInputPaintHandler>,
+    pub nickname_input_entity: Option<gpui::Entity<TextInputEntity>>,
 }
 
 /// Renders the Remote Server Options subview (stateless smoke-render wrapper).
@@ -101,7 +102,11 @@ pub fn render_server_options_subview_interactive(
                     .text_color(theme.text.muted)
                     .child("Server Nickname"),
             )
-            .child(field.render(nickname_input, true, theme))
+            .child(if let Some(entity) = callbacks.nickname_input_entity {
+                entity.into_any_element()
+            } else {
+                field.render(nickname_input, true, theme)
+            })
             .child(
                 div()
                     .w_full()

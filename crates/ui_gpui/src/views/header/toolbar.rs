@@ -137,7 +137,8 @@ pub fn render_toolbar_interactive(
     let mut cols_btn = IconButton::new("toolbar-columns-btn", IconName::TableColumns)
         .size(24.0)
         .variant(col_variant)
-        .selected(state.is_columns_open);
+        .selected(state.is_columns_open)
+        .tooltip("Toggle Columns (Alt+C)");
     if let Some(ref cb) = on_action {
         let action = if state.is_columns_open {
             AppAction::CloseColumnsModal
@@ -152,7 +153,8 @@ pub fn render_toolbar_interactive(
     // 2. Source Launch / Settings Button
     let mut settings_btn = IconButton::new("toolbar-settings-btn", IconName::Settings)
         .size(24.0)
-        .variant(ButtonVariant::Ghost);
+        .variant(ButtonVariant::Ghost)
+        .tooltip("Run Command & Source Settings (Alt+R)");
     if let Some(ref cb) = on_action {
         let cb = Rc::clone(cb);
         settings_btn = settings_btn.on_click(move |_, window, cx| {
@@ -165,7 +167,8 @@ pub fn render_toolbar_interactive(
     if state.is_running {
         let mut stop_btn = IconButton::new("toolbar-stop-btn", IconName::Stop)
             .size(24.0)
-            .variant(ButtonVariant::Danger);
+            .variant(ButtonVariant::Danger)
+            .tooltip("Stop Source");
         if let Some(ref cb) = on_action {
             let cb = Rc::clone(cb);
             stop_btn = stop_btn.on_click(move |_, window, cx| {
@@ -179,7 +182,8 @@ pub fn render_toolbar_interactive(
     {
         let mut start_btn = IconButton::new("toolbar-start-btn", IconName::Play)
             .size(24.0)
-            .variant(ButtonVariant::Success);
+            .variant(ButtonVariant::Success)
+            .tooltip("Start Source");
         if let Some(ref cb) = on_action {
             let cb = Rc::clone(cb);
             start_btn = start_btn.on_click(move |_, window, cx| {
@@ -190,7 +194,8 @@ pub fn render_toolbar_interactive(
     } else {
         let mut restart_btn = IconButton::new("toolbar-restart-btn", IconName::Restart)
             .size(24.0)
-            .variant(ButtonVariant::Ghost);
+            .variant(ButtonVariant::Ghost)
+            .tooltip("Restart Source");
         if let Some(ref cb) = on_action {
             let cb = Rc::clone(cb);
             restart_btn = restart_btn.on_click(move |_, window, cx| {
@@ -202,16 +207,27 @@ pub fn render_toolbar_interactive(
 
     // 4. Live / Paused Latch Toggle
     let is_live = session.view.stream(session.view.active_tab).is_auto_scroll;
-    let (latch_icon, latch_label, latch_variant) = if is_live {
-        (IconName::Anchor, "Live", ButtonVariant::Selected)
+    let (latch_icon, latch_label, latch_variant, latch_tooltip) = if is_live {
+        (
+            IconName::Anchor,
+            "Live",
+            ButtonVariant::Selected,
+            "Live Auto-Scroll (click to pause)",
+        )
     } else {
-        (IconName::Pause, "Paused", ButtonVariant::Outline)
+        (
+            IconName::Pause,
+            "Paused",
+            ButtonVariant::Outline,
+            "Paused (click to jump to Live)",
+        )
     };
     let mut latch_btn = AppButton::new("toolbar-latch-btn")
         .icon(latch_icon)
         .label(latch_label)
         .small()
-        .variant(latch_variant);
+        .variant(latch_variant)
+        .tooltip(latch_tooltip);
     if let Some(ref cb) = on_action {
         let cb = Rc::clone(cb);
         latch_btn = latch_btn.on_click(move |_, window, cx| {

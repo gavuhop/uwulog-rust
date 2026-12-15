@@ -7,7 +7,7 @@ use super::helpers::{
 };
 use super::types::{SshPickerStage, SshPickerState};
 use crate::components::ui::{
-    AppButton, ButtonVariant, TextInput, TextInputPaintHandler, TextInputState,
+    AppButton, ButtonVariant, TextInput, TextInputEntity, TextInputPaintHandler, TextInputState,
 };
 use crate::theme::{ui_rem, GpuiTheme};
 use gpui::{
@@ -129,6 +129,7 @@ pub struct SshPickerCallbacks {
     pub on_submit_password: Option<SshUnitCallback>,
     pub on_toggle_password_mask: Option<SshUnitCallback>,
     pub on_input_paint: Option<TextInputPaintHandler>,
+    pub input_entity: Option<gpui::Entity<TextInputEntity>>,
 }
 
 /// Filters SSH host suggestions and computes whether custom input is active.
@@ -315,7 +316,13 @@ pub fn render_ssh_picker_subview_interactive(
                 ));
             }
 
-            root.child(field.render(host_input, true, theme))
+            let host_el = if let Some(entity) = callbacks.input_entity {
+                entity.into_any_element()
+            } else {
+                field.render(host_input, true, theme)
+            };
+
+            root.child(host_el)
                 .child(div().w_full().h(px(1.0)).bg(theme.borders.border_subtle))
                 .child(list)
                 .into_any_element()
@@ -434,12 +441,13 @@ pub fn render_ssh_picker_subview_interactive(
                     .flex()
                     .items_center()
                     .gap(ui_rem(6.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(field.render(hostkey_input, true, theme)),
-                    )
+                    .child(div().flex_1().min_w_0().child(
+                        if let Some(entity) = callbacks.input_entity {
+                            entity.into_any_element()
+                        } else {
+                            field.render(hostkey_input, true, theme)
+                        },
+                    ))
                     .child(confirm_btn.render(theme))
                     .child(cancel_btn.render(theme)),
             )
@@ -554,11 +562,13 @@ pub fn render_ssh_picker_subview_interactive(
                         .flex()
                         .items_center()
                         .gap(ui_rem(6.0))
-                        .child(div().flex_1().min_w_0().child(field.render(
-                            password_input,
-                            true,
-                            theme,
-                        )))
+                        .child(div().flex_1().min_w_0().child(
+                            if let Some(entity) = callbacks.input_entity {
+                                entity.into_any_element()
+                            } else {
+                                field.render(password_input, true, theme)
+                            },
+                        ))
                         .child(connect_btn.render(theme))
                         .child(cancel_btn.render(theme)),
                 )

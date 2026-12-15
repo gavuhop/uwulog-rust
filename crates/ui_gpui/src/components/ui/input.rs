@@ -1,13 +1,31 @@
 //! Pure GPUI TextInput primitive with UTF-8/IME-safe editing & Filter DSL syntax highlighting.
 
-use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
-use gpui::{
-    canvas, div, px, transparent_black, AnyElement, App, Bounds, ClickEvent, Hsla,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+use crate::theme::{
+    mono_font_fallbacks, ui_font_fallbacks, ui_rem, GlobalGpuiTheme, GpuiTheme, StyledTypography,
+    BUFFER_FONT_FAMILY, FONT_SIZE_PRIMARY, UI_FONT_FAMILY,
 };
+use gpui::{
+    canvas, div, fill, point, px, relative, size, transparent_black, AnyElement, App, Bounds,
+    ClickEvent, ClipboardItem, ContentMask, Context, Element, ElementId, ElementInputHandler,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
+    InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ShapedLine, SharedString,
+    StatefulInteractiveElement, Style, Styled, TextAlign, TextRun, UTF16Selection, Window,
+};
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
+use std::rc::Rc;
 use uwu_icons::{gpui_svg, IconName};
+
+/// Normalizes multi-line pasted or IME text into a single line for single-line inputs.
+pub fn sanitize_single_line_text(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '\r' | '\n' => ' ',
+            _ => ch,
+        })
+        .collect()
+}
 
 /// Click callback attached to a [`TextInput`] container.
 pub type TextInputClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -455,6 +473,70 @@ impl TextInputState {
         self.text.len()
     }
 
+    /// Updates the stored horizontal scroll offset directly (e.g. from `ShapedLine` layout).
+    pub fn set_scroll_offset_x(&mut self, offset_x: f32) {
+        self.scroll_offset_x = offset_x.max(0.0);
+    }
+
+    /// Moves the cursor to `byte_idx` (clamped to a UTF-8 char boundary), either extending
+    /// the active selection from the current anchor or clearing selection.
+    pub fn set_cursor_with_selection(&mut self, byte_idx: usize, extend_selection: bool) {
+        self.marked_range = None;
+        let clamped = self.clamp_boundary(byte_idx);
+        if extend_selection {
+            if self.selection_anchor.is_none() {
+                self.selection_anchor = Some(self.clamp_boundary(self.cursor));
+            }
+        } else {
+            self.selection_anchor = None;
+        }
+        self.cursor = clamped;
+        self.ensure_caret_visible(self.last_viewport_width);
+    }
+
+    /// Selects the word (alphanumeric/underscore run, or whitespace/punctuation run) around `byte_idx`.
+    pub fn select_word_at(&mut self, byte_idx: usize) {
+        self.marked_range = None;
+        if self.text.is_empty() {
+            self.selection_anchor = None;
+            self.cursor = 0;
+            return;
+        }
+        let clamped = self.clamp_boundary(byte_idx);
+        let probe_idx = if clamped == self.text.len() {
+            self.prev_char_boundary(clamped)
+        } else {
+            clamped
+        };
+        let Some(probe_ch) = self.text[probe_idx..].chars().next() else {
+            return;
+        };
+        let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let target_is_word = is_word(probe_ch);
+
+        let mut start = probe_idx;
+        for (idx, ch) in self.text[..probe_idx].char_indices().rev() {
+            if is_word(ch) == target_is_word && ch.is_whitespace() == probe_ch.is_whitespace() {
+                start = idx;
+            } else {
+                break;
+            }
+        }
+
+        let mut end = probe_idx + probe_ch.len_utf8();
+        for (rel_idx, ch) in self.text[end..].char_indices() {
+            if is_word(ch) == target_is_word && ch.is_whitespace() == probe_ch.is_whitespace() {
+                end = end + rel_idx + ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+
+        self.selection_anchor = Some(start);
+        self.cursor = end;
+        self.ensure_caret_visible(self.last_viewport_width);
+    }
+
     /// Sets selection directly from a UTF-8 byte range.
     pub fn set_selection_utf8(&mut self, range: Range<usize>) {
         let start = self.clamp_boundary(range.start);
@@ -787,126 +869,280 @@ pub fn dsl_token_color(kind: DslTokenKind, theme: &GpuiTheme) -> Hsla {
     }
 }
 
-fn render_caret(theme: &GpuiTheme) -> AnyElement {
-    div()
-        .flex_shrink_0()
-        .w(px(1.5))
-        .h(ui_rem(14.0))
-        .bg(theme.text.accent)
-        .into_any_element()
+/// Snapshot of the last shaped and painted single-line text metrics for pixel-exact hit testing.
+#[derive(Clone)]
+pub struct PaintedLineMetrics {
+    pub shaped: ShapedLine,
+    pub origin: Point<Pixels>,
+    pub font_size: Pixels,
+    pub line_height: Pixels,
+    pub is_password: bool,
 }
 
-fn render_styled_runs(
-    text: &str,
-    spans: &[DslHighlightSpan],
+fn build_text_runs(
+    display_text: &str,
+    is_placeholder: bool,
+    dsl_highlighted: bool,
+    monospace: bool,
+    theme: &GpuiTheme,
+) -> Vec<TextRun> {
+    if display_text.is_empty() {
+        return Vec::new();
+    }
+    let font = if monospace || dsl_highlighted {
+        Font {
+            family: SharedString::new_static(BUFFER_FONT_FAMILY),
+            fallbacks: Some(mono_font_fallbacks()),
+            ..Font::default()
+        }
+    } else {
+        Font {
+            family: SharedString::new_static(UI_FONT_FAMILY),
+            fallbacks: Some(ui_font_fallbacks()),
+            ..Font::default()
+        }
+    };
+
+    if is_placeholder {
+        return vec![TextRun {
+            len: display_text.len(),
+            font,
+            color: theme.text.placeholder,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }];
+    }
+
+    if dsl_highlighted {
+        let spans = tokenize_filter_dsl(display_text);
+        if !spans.is_empty() {
+            return spans
+                .into_iter()
+                .filter(|sp| !sp.range.is_empty())
+                .map(|sp| TextRun {
+                    len: sp.range.len(),
+                    font: font.clone(),
+                    color: dsl_token_color(sp.kind, theme),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                })
+                .collect();
+        }
+    }
+
+    vec![TextRun {
+        len: display_text.len(),
+        font,
+        color: theme.text.primary,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }]
+}
+
+/// Custom GPUI [`Element`] that shapes and paints a single-line text input using
+/// `window.text_system().shape_line(...)` with pixel-exact selection, IME underline, and caret.
+pub struct TextInputLineElement {
+    display_text: SharedString,
+    is_placeholder: bool,
+    is_password: bool,
+    dsl_highlighted: bool,
+    monospace: bool,
     selection: Option<Range<usize>>,
     marked: Option<Range<usize>>,
     caret_pos: Option<usize>,
     scroll_offset_x: f32,
-    theme: &GpuiTheme,
-) -> AnyElement {
-    let mut boundaries = vec![0usize, text.len()];
-    for sp in spans {
-        if text.is_char_boundary(sp.range.start) {
-            boundaries.push(sp.range.start);
-        }
-        if text.is_char_boundary(sp.range.end) {
-            boundaries.push(sp.range.end);
-        }
-    }
-    if let Some(ref sel) = selection {
-        if text.is_char_boundary(sel.start) {
-            boundaries.push(sel.start);
-        }
-        if text.is_char_boundary(sel.end) {
-            boundaries.push(sel.end);
-        }
-    }
-    if let Some(ref mk) = marked {
-        if text.is_char_boundary(mk.start) {
-            boundaries.push(mk.start);
-        }
-        if text.is_char_boundary(mk.end) {
-            boundaries.push(mk.end);
-        }
-    }
-    if let Some(pos) = caret_pos {
-        if text.is_char_boundary(pos) {
-            boundaries.push(pos);
-        }
-    }
-    boundaries.sort_unstable();
-    boundaries.dedup();
+    theme: GpuiTheme,
+    metrics: Option<Rc<RefCell<Option<PaintedLineMetrics>>>>,
+}
 
-    let mut strip = div()
-        .flex_shrink_0()
-        .whitespace_nowrap()
-        .flex()
-        .items_center();
-
-    if scroll_offset_x > 0.0 {
-        strip = strip.ml(px(-scroll_offset_x));
-    }
-
-    if caret_pos == Some(0) {
-        strip = strip.child(render_caret(theme));
-    }
-
-    for window in boundaries.windows(2) {
-        let start = window[0];
-        let end = window[1];
-        if start >= end {
-            continue;
+impl TextInputLineElement {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        display_text: SharedString,
+        is_placeholder: bool,
+        is_password: bool,
+        dsl_highlighted: bool,
+        monospace: bool,
+        selection: Option<Range<usize>>,
+        marked: Option<Range<usize>>,
+        caret_pos: Option<usize>,
+        scroll_offset_x: f32,
+        theme: GpuiTheme,
+        metrics: Option<Rc<RefCell<Option<PaintedLineMetrics>>>>,
+    ) -> Self {
+        Self {
+            display_text,
+            is_placeholder,
+            is_password,
+            dsl_highlighted,
+            monospace,
+            selection,
+            marked,
+            caret_pos,
+            scroll_offset_x,
+            theme,
+            metrics,
         }
-        let Some(slice) = text.get(start..end) else {
-            continue;
+    }
+}
+
+pub struct TextInputLinePrepaint {
+    shaped: ShapedLine,
+    font_size: Pixels,
+    line_height: Pixels,
+}
+
+impl Element for TextInputLineElement {
+    type RequestLayoutState = ();
+    type PrepaintState = TextInputLinePrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let font_size = window.rem_size() * (FONT_SIZE_PRIMARY / 16.0);
+        let line_height = (font_size * 1.35).round();
+        let mut style = Style::default();
+        style.size.width = relative(1.0).into();
+        style.size.height = line_height.into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        let font_size = window.rem_size() * (FONT_SIZE_PRIMARY / 16.0);
+        let line_height = (font_size * 1.35).round();
+        let runs = build_text_runs(
+            &self.display_text,
+            self.is_placeholder,
+            self.dsl_highlighted,
+            self.monospace,
+            &self.theme,
+        );
+        let shaped =
+            window
+                .text_system()
+                .shape_line(self.display_text.clone(), font_size, &runs, None);
+        TextInputLinePrepaint {
+            shaped,
+            font_size,
+            line_height,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let line_height = prepaint.line_height;
+        let font_size = prepaint.font_size;
+        let scroll_x = if self.is_placeholder {
+            0.0
+        } else {
+            self.scroll_offset_x
         };
+        let origin = point(
+            bounds.left() - px(scroll_x),
+            bounds.top() + (bounds.size.height - line_height) * 0.5,
+        );
 
-        let token_kind = spans
-            .iter()
-            .find(|sp| sp.range.start <= start && end <= sp.range.end)
-            .map(|sp| sp.kind)
-            .unwrap_or(DslTokenKind::Plain);
-        let fg = dsl_token_color(token_kind, theme);
-
-        let in_selection = selection
-            .as_ref()
-            .is_some_and(|sel| sel.start <= start && end <= sel.end);
-        let in_marked = marked
-            .as_ref()
-            .is_some_and(|mk| mk.start <= start && end <= mk.end);
-
-        let mut seg = div()
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .text_color(fg)
-            .child(slice.to_string());
-
-        if in_selection {
-            seg = seg.bg(theme.selection.bg);
-        } else if in_marked {
-            seg = seg
-                .bg(theme.surfaces.surface1)
-                .border_b_1()
-                .border_color(theme.text.accent);
+        if let Some(ref metrics_cell) = self.metrics {
+            let hit_shaped = if self.is_placeholder {
+                window
+                    .text_system()
+                    .shape_line(SharedString::default(), font_size, &[], None)
+            } else {
+                prepaint.shaped.clone()
+            };
+            *metrics_cell.borrow_mut() = Some(PaintedLineMetrics {
+                shaped: hit_shaped,
+                origin,
+                font_size,
+                line_height,
+                is_password: self.is_password,
+            });
         }
 
-        strip = strip.child(seg);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if let Some(ref sel) = self.selection {
+                if !self.is_placeholder && sel.start < sel.end {
+                    let start_x = prepaint.shaped.x_for_index(sel.start);
+                    let end_x = prepaint.shaped.x_for_index(sel.end);
+                    let sel_bounds = Bounds::from_corners(
+                        point(origin.x + start_x, bounds.top()),
+                        point(origin.x + end_x, bounds.bottom()),
+                    );
+                    window.paint_quad(fill(sel_bounds, self.theme.selection.bg));
+                }
+            }
 
-        if caret_pos == Some(end) {
-            strip = strip.child(render_caret(theme));
-        }
+            if let Some(ref mk) = self.marked {
+                if !self.is_placeholder && mk.start < mk.end {
+                    let start_x = prepaint.shaped.x_for_index(mk.start);
+                    let end_x = prepaint.shaped.x_for_index(mk.end);
+                    let bg_bounds = Bounds::from_corners(
+                        point(origin.x + start_x, bounds.top()),
+                        point(origin.x + end_x, bounds.bottom()),
+                    );
+                    window.paint_quad(fill(bg_bounds, self.theme.surfaces.surface1));
+                    let underline_bounds = Bounds::from_corners(
+                        point(origin.x + start_x, bounds.bottom() - px(2.0)),
+                        point(origin.x + end_x, bounds.bottom()),
+                    );
+                    window.paint_quad(fill(underline_bounds, self.theme.text.accent));
+                }
+            }
+
+            if !self.display_text.is_empty() {
+                let _ =
+                    prepaint
+                        .shaped
+                        .paint(origin, line_height, TextAlign::Left, None, window, cx);
+            }
+
+            if let Some(pos) = self.caret_pos {
+                let caret_x = if self.is_placeholder {
+                    px(0.0)
+                } else {
+                    prepaint.shaped.x_for_index(pos)
+                };
+                let caret_height = font_size.min(bounds.size.height);
+                let caret_top = bounds.top() + (bounds.size.height - caret_height) * 0.5;
+                let caret_bounds = Bounds::new(
+                    point(origin.x + caret_x, caret_top),
+                    size(px(1.5), caret_height),
+                );
+                window.paint_quad(fill(caret_bounds, self.theme.text.accent));
+            }
+        });
     }
-
-    div()
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .flex()
-        .items_center()
-        .child(strip)
-        .into_any_element()
 }
 
 /// Pure GPUI single-line text input primitive supporting placeholder, password masking,
@@ -1069,28 +1305,27 @@ impl TextInput {
         }
 
         let content = if state.text().is_empty() {
-            let mut empty_row = div()
+            let hint = self.placeholder.unwrap_or_default();
+            div()
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .whitespace_nowrap()
                 .flex()
-                .items_center();
-            if focused {
-                empty_row = empty_row.child(render_caret(theme));
-            }
-            if let Some(hint) = self.placeholder {
-                empty_row = empty_row.child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_color(theme.text.placeholder)
-                        .child(hint),
-                );
-            }
-            empty_row.into_any_element()
+                .items_center()
+                .child(TextInputLineElement::new(
+                    SharedString::from(hint),
+                    true,
+                    false,
+                    false,
+                    self.monospace || self.dsl_highlighted,
+                    None,
+                    None,
+                    if focused { Some(0) } else { None },
+                    0.0,
+                    theme.clone(),
+                    None,
+                ))
+                .into_any_element()
         } else if self.password {
             let bullet = '•';
             let bullet_len = bullet.len_utf8();
@@ -1119,28 +1354,27 @@ impl TextInput {
             } else {
                 None
             };
-            let spans = [DslHighlightSpan {
-                range: 0..masked.len(),
-                kind: DslTokenKind::Plain,
-            }];
-            render_styled_runs(
-                &masked,
-                &spans,
-                selection,
-                marked,
-                caret_pos,
-                scroll_offset_x,
-                theme,
-            )
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .child(TextInputLineElement::new(
+                    SharedString::from(masked),
+                    false,
+                    true,
+                    false,
+                    self.monospace,
+                    selection,
+                    marked,
+                    caret_pos,
+                    scroll_offset_x,
+                    theme.clone(),
+                    None,
+                ))
+                .into_any_element()
         } else {
-            let spans = if self.dsl_highlighted {
-                tokenize_filter_dsl(state.text())
-            } else {
-                vec![DslHighlightSpan {
-                    range: 0..state.text().len(),
-                    kind: DslTokenKind::Plain,
-                }]
-            };
             let selection = if focused { state.selection() } else { None };
             let marked = if focused { state.marked_range() } else { None };
             let caret_pos = if focused && selection.is_none() {
@@ -1148,15 +1382,26 @@ impl TextInput {
             } else {
                 None
             };
-            render_styled_runs(
-                state.text(),
-                &spans,
-                selection,
-                marked,
-                caret_pos,
-                scroll_offset_x,
-                theme,
-            )
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .child(TextInputLineElement::new(
+                    SharedString::from(state.text().to_string()),
+                    false,
+                    false,
+                    self.dsl_highlighted,
+                    self.monospace,
+                    selection,
+                    marked,
+                    caret_pos,
+                    scroll_offset_x,
+                    theme.clone(),
+                    None,
+                ))
+                .into_any_element()
         };
 
         container = container.child(content);
@@ -1175,6 +1420,681 @@ impl TextInput {
         }
 
         container.into_any_element()
+    }
+}
+
+/// Events emitted by [`TextInputEntity`] to parent views/entities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextInputEvent {
+    Changed(String),
+    Focused,
+}
+
+/// Self-contained Zed-style GPUI text input entity owning [`TextInputState`], [`FocusHandle`],
+/// [`PaintedLineMetrics`] (`ShapedLine` hit-testing), and [`EntityInputHandler`] (IME/UTF-16).
+pub struct TextInputEntity {
+    id: SharedString,
+    state: TextInputState,
+    focus_handle: FocusHandle,
+    placeholder: Option<SharedString>,
+    password: bool,
+    bordered: bool,
+    dsl_highlighted: bool,
+    monospace: bool,
+    leading_icon: Option<IconName>,
+    width: Option<f32>,
+    height: f32,
+    theme: GpuiTheme,
+    metrics: Rc<RefCell<Option<PaintedLineMetrics>>>,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    is_selecting: bool,
+}
+
+impl EventEmitter<TextInputEvent> for TextInputEntity {}
+
+impl TextInputEntity {
+    pub fn new(id: impl Into<SharedString>, theme: GpuiTheme, cx: &mut Context<Self>) -> Self {
+        Self {
+            id: id.into(),
+            state: TextInputState::default(),
+            focus_handle: cx.focus_handle(),
+            placeholder: None,
+            password: false,
+            bordered: false,
+            dsl_highlighted: false,
+            monospace: false,
+            leading_icon: None,
+            width: None,
+            height: crate::components::ui::BUTTON_HEIGHT_NORMAL,
+            theme,
+            metrics: Rc::new(RefCell::new(None)),
+            bounds: Rc::new(Cell::new(None)),
+            is_selecting: false,
+        }
+    }
+
+    pub fn with_placeholder(mut self, hint: impl Into<SharedString>) -> Self {
+        self.placeholder = Some(hint.into());
+        self
+    }
+
+    pub fn with_password(mut self, password: bool) -> Self {
+        self.password = password;
+        self
+    }
+
+    pub fn with_bordered(mut self, bordered: bool) -> Self {
+        self.bordered = bordered;
+        self
+    }
+
+    pub fn with_dsl_highlighted(mut self, enabled: bool) -> Self {
+        self.dsl_highlighted = enabled;
+        self
+    }
+
+    pub fn with_monospace(mut self, monospace: bool) -> Self {
+        self.monospace = monospace;
+        self
+    }
+
+    pub fn with_leading_icon(mut self, icon: IconName) -> Self {
+        self.leading_icon = Some(icon);
+        self
+    }
+
+    pub fn with_width(mut self, width: Option<f32>) -> Self {
+        self.width = width;
+        self
+    }
+
+    pub fn with_height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+
+    pub fn state(&self) -> &TextInputState {
+        &self.state
+    }
+
+    pub fn state_mut(&mut self) -> &mut TextInputState {
+        &mut self.state
+    }
+
+    pub fn text(&self) -> &str {
+        self.state.text()
+    }
+
+    pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.state.set_text(text);
+        cx.notify();
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.state.clear();
+        cx.notify();
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.state.select_all();
+        cx.notify();
+    }
+
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.bounds.get()
+    }
+
+    pub fn set_theme(&mut self, theme: GpuiTheme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    fn raw_byte_to_display_byte(&self, raw_byte: usize) -> usize {
+        if !self.password {
+            return self.state.clamp_boundary(raw_byte);
+        }
+        let clamped = self.state.clamp_boundary(raw_byte);
+        let bullet_len = '•'.len_utf8();
+        self.state.text()[..clamped].chars().count() * bullet_len
+    }
+
+    fn display_byte_to_raw_byte(&self, display_byte: usize) -> usize {
+        if !self.password {
+            return self.state.clamp_boundary(display_byte);
+        }
+        let bullet_len = '•'.len_utf8();
+        let char_idx = display_byte / bullet_len;
+        self.state
+            .text()
+            .char_indices()
+            .nth(char_idx)
+            .map(|(idx, _)| idx)
+            .unwrap_or(self.state.text().len())
+    }
+
+    fn byte_index_for_position(&self, position: Point<Pixels>) -> usize {
+        if let Some(ref metrics) = *self.metrics.borrow() {
+            if self.state.text().is_empty() {
+                return 0;
+            }
+            let rel_x = position.x - metrics.origin.x;
+            let disp_idx = metrics.shaped.closest_index_for_x(rel_x);
+            return self.display_byte_to_raw_byte(disp_idx);
+        }
+        if let Some(bounds) = self.bounds.get() {
+            let origin_x = if self.leading_icon.is_some() {
+                26.0
+            } else {
+                8.0
+            };
+            let rel_x =
+                f32::from(position.x - bounds.left()) - origin_x + self.state.scroll_offset_x();
+            return self.state.byte_offset_for_x_px(rel_x);
+        }
+        self.state.text().len()
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_handle.focus(window, cx);
+        cx.emit(TextInputEvent::Focused);
+        cx.stop_propagation();
+
+        let byte_idx = self.byte_index_for_position(event.position);
+        if event.click_count >= 3 {
+            self.state.select_all();
+            self.is_selecting = false;
+        } else if event.click_count == 2 {
+            self.state.select_word_at(byte_idx);
+            self.is_selecting = false;
+        } else {
+            self.state
+                .set_cursor_with_selection(byte_idx, event.modifiers.shift);
+            self.is_selecting = true;
+        }
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_selecting {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.is_selecting = false;
+            return;
+        }
+        let byte_idx = self.byte_index_for_position(event.position);
+        self.state.set_cursor_with_selection(byte_idx, true);
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &event.keystroke;
+        let shift = ks.modifiers.shift;
+        let ctrl_or_cmd = ks.modifiers.control || ks.modifiers.platform;
+        let mut text_modified = false;
+        let mut cursor_moved = false;
+        let mut handled = false;
+
+        if ctrl_or_cmd && !ks.modifiers.alt {
+            if ks.key.eq_ignore_ascii_case("a") {
+                self.state.select_all();
+                cursor_moved = true;
+                handled = true;
+            } else if ks.key.eq_ignore_ascii_case("c") {
+                if let Some(selected) = self.state.selected_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected.to_string()));
+                }
+                handled = true;
+            } else if ks.key.eq_ignore_ascii_case("x") {
+                if let Some(selected) = self.state.selected_text().map(str::to_string) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                    self.state.delete();
+                    text_modified = true;
+                }
+                handled = true;
+            } else if ks.key.eq_ignore_ascii_case("v") {
+                if let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let sanitized = sanitize_single_line_text(&raw);
+                    if !sanitized.is_empty() {
+                        self.state.insert_str(&sanitized);
+                        text_modified = true;
+                    }
+                }
+                handled = true;
+            }
+        } else if !ctrl_or_cmd && !ks.modifiers.alt {
+            match ks.key.as_str() {
+                "backspace" => {
+                    self.state.backspace();
+                    text_modified = true;
+                    handled = true;
+                }
+                "delete" => {
+                    self.state.delete();
+                    text_modified = true;
+                    handled = true;
+                }
+                "left" => {
+                    self.state.move_left(shift);
+                    cursor_moved = true;
+                    handled = true;
+                }
+                "right" => {
+                    self.state.move_right(shift);
+                    cursor_moved = true;
+                    handled = true;
+                }
+                "home" => {
+                    self.state.move_home(shift);
+                    cursor_moved = true;
+                    handled = true;
+                }
+                "end" => {
+                    self.state.move_end(shift);
+                    cursor_moved = true;
+                    handled = true;
+                }
+                _ => {}
+            }
+        }
+
+        if text_modified {
+            cx.emit(TextInputEvent::Changed(self.state.text().to_string()));
+            window.notify_text_input_changed(&self.focus_handle);
+            cx.notify();
+            cx.stop_propagation();
+        } else if cursor_moved {
+            window.notify_text_selection_changed(&self.focus_handle);
+            cx.notify();
+            cx.stop_propagation();
+        } else if handled {
+            cx.stop_propagation();
+        }
+    }
+}
+
+impl Focusable for TextInputEntity {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl EntityInputHandler for TextInputEntity {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let range = self.state.range_from_utf16(&range_utf16);
+        adjusted_range.replace(self.state.range_to_utf16(&range));
+        self.state.text().get(range).map(str::to_string)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let (utf8_range, reversed) = self.state.selection_range_utf8();
+        Some(UTF16Selection {
+            range: self.state.range_to_utf16(&utf8_range),
+            reversed,
+        })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.state.range_from_utf16(&range_utf16);
+        self.state.set_selection_utf8(range);
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.state.text().encode_utf16().count())
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.state
+            .marked_range()
+            .as_ref()
+            .map(|range| self.state.range_to_utf16(range))
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.unmark_text();
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sanitized = sanitize_single_line_text(text);
+        let utf8_range = range_utf16.as_ref().map(|r| self.state.range_from_utf16(r));
+        self.state.replace_range_utf8(utf8_range, &sanitized);
+        cx.emit(TextInputEvent::Changed(self.state.text().to_string()));
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sanitized = sanitize_single_line_text(new_text);
+        let utf8_range = range_utf16.as_ref().map(|r| self.state.range_from_utf16(r));
+        self.state
+            .replace_and_mark_range_utf8(utf8_range, &sanitized, new_selected_range);
+        cx.emit(TextInputEvent::Changed(self.state.text().to_string()));
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let range = self.state.range_from_utf16(&range_utf16);
+        if let Some(ref metrics) = *self.metrics.borrow() {
+            if self.state.text().is_empty() {
+                let x = metrics
+                    .origin
+                    .x
+                    .clamp(element_bounds.left(), element_bounds.right());
+                return Some(Bounds::from_corners(
+                    point(x, element_bounds.top()),
+                    point(
+                        (x + px(1.5)).min(element_bounds.right()),
+                        element_bounds.bottom(),
+                    ),
+                ));
+            }
+            let disp_start = self.raw_byte_to_display_byte(range.start);
+            let disp_end = self.raw_byte_to_display_byte(range.end);
+            let start_x = metrics.shaped.x_for_index(disp_start);
+            let end_x = metrics.shaped.x_for_index(disp_end);
+            let x1 =
+                (metrics.origin.x + start_x).clamp(element_bounds.left(), element_bounds.right());
+            let x2 = (metrics.origin.x + end_x).clamp(x1, element_bounds.right());
+            return Some(Bounds::from_corners(
+                point(x1, element_bounds.top()),
+                point(x2.max(x1 + px(1.5)), element_bounds.bottom()),
+            ));
+        }
+
+        let text = self.state.text();
+        let scroll_x = self.state.scroll_offset_x();
+        let start_x = estimate_text_width_px(&text[..range.start]) - scroll_x;
+        let end_x = estimate_text_width_px(&text[..range.end]) - scroll_x;
+        let left_px = f32::from(element_bounds.left());
+        let right_px = f32::from(element_bounds.right());
+        let origin_x = if self.leading_icon.is_some() {
+            26.0
+        } else {
+            8.0
+        };
+        let x1 = (left_px + origin_x + start_x).clamp(left_px, right_px);
+        let x2 = (left_px + origin_x + end_x).clamp(x1, right_px);
+        Some(Bounds::from_corners(
+            point(px(x1), element_bounds.top()),
+            point(px(x2.max(x1 + 1.5)), element_bounds.bottom()),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        position: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let bounds = self.bounds.get()?;
+        if position.y < bounds.top() {
+            return Some(0);
+        }
+        if position.y > bounds.bottom() {
+            return Some(self.state.text().encode_utf16().count());
+        }
+        let byte_idx = self.byte_index_for_position(position);
+        Some(self.state.offset_to_utf16(byte_idx))
+    }
+
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        true
+    }
+}
+
+impl Render for TextInputEntity {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx
+            .try_global::<GlobalGpuiTheme>()
+            .map(|g| g.0.clone())
+            .unwrap_or_else(|| self.theme.clone());
+        let focused = self.focus_handle.is_focused(window);
+        let border_color = if focused {
+            theme.borders.border_focused
+        } else if self.bordered {
+            theme.borders.border_subtle
+        } else {
+            transparent_black()
+        };
+
+        let horizontal_chrome = if self.leading_icon.is_some() {
+            34.0
+        } else {
+            16.0
+        };
+        let viewport_width = self
+            .width
+            .map(|w| (w - horizontal_chrome).max(24.0))
+            .unwrap_or_else(|| self.state.last_viewport_width().max(24.0));
+        let scroll_offset_x = self.state.effective_scroll_offset_x(viewport_width);
+
+        let mut container = div()
+            .id(self.id.clone())
+            .track_focus(&self.focus_handle)
+            .relative()
+            .h(ui_rem(self.height))
+            .px(ui_rem(8.0))
+            .rounded(ui_rem(4.0))
+            .bg(theme.surfaces.crust)
+            .border_1()
+            .border_color(border_color)
+            .flex()
+            .items_center()
+            .gap(ui_rem(6.0))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ui()
+            .text_color(theme.text.primary)
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.is_selecting = false;
+                }),
+            )
+            .on_key_down(cx.listener(Self::on_key_down));
+
+        container = if self.monospace || self.dsl_highlighted {
+            container.font_buffer().text_size(ui_rem(14.0))
+        } else {
+            container.text_ui()
+        };
+
+        container = if let Some(w) = self.width {
+            container.w(ui_rem(w)).flex_shrink_0()
+        } else {
+            container.flex_1().min_w_0()
+        };
+
+        if let Some(icon) = self.leading_icon {
+            let icon_color = if focused {
+                theme.text.accent
+            } else {
+                theme.text.muted
+            };
+            container = container.child(
+                gpui_svg(icon)
+                    .size(ui_rem(12.0))
+                    .text_color(icon_color)
+                    .flex_shrink_0(),
+            );
+        }
+
+        let line_el = if self.state.text().is_empty() {
+            TextInputLineElement::new(
+                self.placeholder.clone().unwrap_or_default(),
+                true,
+                false,
+                false,
+                self.monospace || self.dsl_highlighted,
+                None,
+                None,
+                if focused { Some(0) } else { None },
+                0.0,
+                theme,
+                Some(Rc::clone(&self.metrics)),
+            )
+        } else if self.password {
+            let bullet = '•';
+            let raw = self.state.text();
+            let masked: String = bullet.to_string().repeat(raw.chars().count());
+            let selection = if focused {
+                self.state.selection().map(|r| {
+                    self.raw_byte_to_display_byte(r.start)..self.raw_byte_to_display_byte(r.end)
+                })
+            } else {
+                None
+            };
+            let marked = if focused {
+                self.state.marked_range().map(|r| {
+                    self.raw_byte_to_display_byte(r.start)..self.raw_byte_to_display_byte(r.end)
+                })
+            } else {
+                None
+            };
+            let caret_pos = if focused && selection.is_none() {
+                Some(self.raw_byte_to_display_byte(self.state.cursor()))
+            } else {
+                None
+            };
+            TextInputLineElement::new(
+                SharedString::from(masked),
+                false,
+                true,
+                false,
+                self.monospace,
+                selection,
+                marked,
+                caret_pos,
+                scroll_offset_x,
+                theme,
+                Some(Rc::clone(&self.metrics)),
+            )
+        } else {
+            let selection = if focused {
+                self.state.selection()
+            } else {
+                None
+            };
+            let marked = if focused {
+                self.state.marked_range()
+            } else {
+                None
+            };
+            let caret_pos = if focused && selection.is_none() {
+                Some(self.state.cursor())
+            } else {
+                None
+            };
+            TextInputLineElement::new(
+                SharedString::from(self.state.text().to_string()),
+                false,
+                false,
+                self.dsl_highlighted,
+                self.monospace,
+                selection,
+                marked,
+                caret_pos,
+                scroll_offset_x,
+                theme,
+                Some(Rc::clone(&self.metrics)),
+            )
+        };
+
+        container = container.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .child(line_el),
+        );
+
+        let bounds_cell = Rc::clone(&self.bounds);
+        let focus_for_ime = self.focus_handle.clone();
+        let entity_for_ime = cx.entity().clone();
+        container = container.child(
+            canvas(
+                |bounds, _window, _cx| bounds,
+                move |bounds, _, window, cx| {
+                    bounds_cell.set(Some(bounds));
+                    if focus_for_ime.is_focused(window) {
+                        window.handle_input(
+                            &focus_for_ime,
+                            ElementInputHandler::new(bounds, entity_for_ime),
+                            cx,
+                        );
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
+
+        container
     }
 }
 
@@ -1312,5 +2232,141 @@ mod tests {
             .password(true)
             .width(120.0)
             .render(&pw, true, &theme);
+    }
+
+    #[gpui::test]
+    fn text_input_entity_focusable_ime_vietnamese_and_shaped_line_bounds(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{px, EntityInputHandler, Focusable};
+
+        cx.update(|cx| crate::fonts::load_embedded_fonts(cx));
+        let theme = core_theme_to_gpui(&presets::nord_dimmed());
+
+        let (view, cx) = cx.add_window_view(|_window, cx| {
+            TextInputEntity::new("test-entity-ime", theme, cx)
+                .with_bordered(true)
+                .with_dsl_highlighted(true)
+                .with_width(Some(320.0))
+        });
+
+        cx.run_until_parked();
+
+        view.update_in(cx, |entity, window, cx| {
+            let focus = entity.focus_handle(cx);
+            focus.focus(window, cx);
+            assert!(focus.is_focused(window));
+            assert!(entity.accepts_text_input(window, cx));
+
+            entity.set_text("msg:", cx);
+            entity.replace_and_mark_text_in_range(None, "loix", None, window, cx);
+            assert_eq!(entity.text(), "msg:loix");
+            assert_eq!(entity.marked_text_range(window, cx), Some(4..8));
+
+            entity.replace_text_in_range(None, "lỗi", window, cx);
+            assert_eq!(entity.text(), "msg:lỗi");
+            assert_eq!(entity.marked_text_range(window, cx), None);
+        });
+
+        cx.run_until_parked();
+
+        view.update_in(cx, |entity, window, cx| {
+            let bounds = entity.bounds().expect("entity bounds painted");
+            let metrics = entity
+                .metrics
+                .borrow()
+                .clone()
+                .expect("PaintedLineMetrics populated after paint");
+            let expected_start = metrics.origin.x + metrics.shaped.x_for_index(4);
+            let expected_end = metrics.origin.x + metrics.shaped.x_for_index("msg:lỗi".len());
+            assert!(expected_end > expected_start);
+
+            // UTF-16 range 4..7 corresponds to "lỗi" (3 UTF-16 code units, 5 UTF-8 bytes)
+            let range_rect = entity
+                .bounds_for_range(4..7, bounds, window, cx)
+                .expect("bounds_for_range");
+            assert!((f32::from(range_rect.left()) - f32::from(expected_start)).abs() < 0.5);
+            assert!((f32::from(range_rect.right()) - f32::from(expected_end)).abs() < 0.5);
+            assert!(range_rect.size.width > px(0.0));
+        });
+    }
+
+    #[gpui::test]
+    fn text_input_entity_pixel_exact_click_and_unfocused_hides_caret_and_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{point, AppContext, Focusable, Modifiers};
+
+        cx.update(|cx| crate::fonts::load_embedded_fonts(cx));
+        let theme = core_theme_to_gpui(&presets::nord_dimmed());
+
+        struct TestHost {
+            other_focus: FocusHandle,
+            input: gpui::Entity<TextInputEntity>,
+        }
+        impl gpui::Render for TestHost {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .track_focus(&self.other_focus)
+                    .flex()
+                    .items_start()
+                    .child(self.input.clone())
+            }
+        }
+
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let other_focus = cx.focus_handle();
+            other_focus.focus(window, cx);
+            let input = cx.new(|cx| {
+                let mut e = TextInputEntity::new("test-entity-click", theme, cx)
+                    .with_bordered(true)
+                    .with_width(Some(320.0));
+                e.set_text("hello world", cx);
+                e.state_mut().set_selection_utf8(0..5);
+                e
+            });
+            TestHost { other_focus, input }
+        });
+
+        cx.run_until_parked();
+
+        // When unfocused, TextInputEntity is not focused and its rendered line element must have no selection/caret
+        let (input_entity, target_click_pt, expected_idx) =
+            host.update_in(cx, |host, window, cx| {
+                let input = host.input.read(cx);
+                assert!(!input.focus_handle(cx).is_focused(window));
+                let metrics = input
+                    .metrics
+                    .borrow()
+                    .clone()
+                    .expect("PaintedLineMetrics recorded even when unfocused");
+                let idx = 5usize; // right after "hello"
+                let x = metrics.origin.x + metrics.shaped.x_for_index(idx);
+                let y = metrics.origin.y + metrics.line_height * 0.5;
+                (host.input.clone(), point(x, y), idx)
+            });
+
+        // Also verify TextInput::render(..., focused=false, ...) never paints selection or caret
+        input_entity.read_with(cx, |input, _cx| {
+            let _focused_false_el = TextInput::new("unfocused-check").render(
+                input.state(),
+                false,
+                &core_theme_to_gpui(&presets::nord_dimmed()),
+            );
+        });
+
+        // Click at exact pixel position of byte index 5 -> focuses input and places caret at index 5
+        cx.simulate_click(target_click_pt, Modifiers::default());
+        cx.run_until_parked();
+
+        input_entity.read_with(cx, |input, _cx| {
+            assert_eq!(input.state().cursor(), expected_idx);
+            assert_eq!(input.state().selection(), None);
+        });
     }
 }

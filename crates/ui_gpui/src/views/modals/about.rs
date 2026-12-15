@@ -2,10 +2,97 @@
 
 use crate::components::ui::{AppButton, ButtonVariant, CountBadge, ModalContainer};
 use crate::theme::{ui_rem, GpuiTheme};
-use gpui::{div, AnyElement, App, IntoElement, ParentElement, Styled, Window};
+use gpui::{
+    div, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, Styled, Window,
+};
 use std::rc::Rc;
 use uwu_core_keymap::{KeyAction, KeyContext, KeymapManager};
 use uwu_icons::{gpui_svg, IconName};
+
+/// Events emitted by [`AboutModal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AboutModalEvent {
+    Close,
+}
+
+/// Independent GPUI Entity for the About modal.
+pub struct AboutModal {
+    keymap: KeymapManager,
+    theme: GpuiTheme,
+    focus_handle: FocusHandle,
+}
+
+impl AboutModal {
+    pub fn new(keymap: KeymapManager, theme: GpuiTheme, cx: &mut Context<Self>) -> Self {
+        Self {
+            keymap,
+            theme,
+            focus_handle: cx.focus_handle(),
+        }
+    }
+
+    pub fn update_theme(&mut self, theme: GpuiTheme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    pub fn update_keymap(&mut self, keymap: KeymapManager, cx: &mut Context<Self>) {
+        self.keymap = keymap;
+        cx.notify();
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(action) = self
+            .keymap
+            .resolve_gpui_keystroke(&event.keystroke, &KeyContext::Modal)
+        {
+            if matches!(action, KeyAction::Dismiss | KeyAction::ConfirmSelection) {
+                cx.stop_propagation();
+                cx.emit(AboutModalEvent::Close);
+            }
+        }
+    }
+}
+
+impl EventEmitter<AboutModalEvent> for AboutModal {}
+
+impl Focusable for AboutModal {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for AboutModal {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let vp = window.viewport_size();
+        let viewport_size = Some((f32::from(vp.width), f32::from(vp.height)));
+        let entity = cx.entity().downgrade();
+        let modal = render_about_modal_interactive(
+            &self.keymap,
+            viewport_size,
+            &self.theme,
+            Some(Rc::new(move |_window, cx| {
+                let _ = entity.update(cx, |_this, cx| {
+                    cx.emit(AboutModalEvent::Close);
+                });
+            })),
+        );
+
+        div()
+            .absolute()
+            .inset_0()
+            .track_focus(&self.focus_handle)
+            .key_context("Modal")
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .child(modal)
+    }
+}
 
 /// Callback invoked when the About modal requests dismissal.
 pub type AboutCloseCallback = Rc<dyn Fn(&mut Window, &mut App) + 'static>;

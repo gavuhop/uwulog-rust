@@ -7,13 +7,14 @@ pub mod header;
 
 use crate::components::ui::{AppButton, ButtonVariant, IconButton};
 use crate::theme::{ui_rem, GpuiTheme};
+use crate::views::detail::{DETAIL_MAX_WIDTH, DETAIL_MIN_WIDTH};
 use crate::GpuiShellRoot;
 use autoscroll::{render_autoscroll_anchor_with_direction, AutoScrollDirection, AutoScrollState};
 use cell::{extract_cell_content, render_cell, CellRenderState};
 use gpui::{
-    div, px, uniform_list, AnyElement, App, Bounds, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, ScrollEvent, ScrollStrategy, SharedString, Styled,
-    UniformListScrollHandle, WeakEntity, Window,
+    div, px, uniform_list, AnyElement, App, Bounds, Context, Empty, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    ScrollEvent, ScrollStrategy, SharedString, Styled, UniformListScrollHandle, WeakEntity, Window,
 };
 use header::{
     clamp_column_width, render_drag_ghost, render_table_header_interactive,
@@ -240,6 +241,160 @@ pub struct TableCallbacks {
     pub on_vscrollbar_jump: Option<TableScrollbarJumpCallback>,
     pub on_hscrollbar_jump: Option<TableScrollbarJumpCallback>,
     pub header: TableHeaderCallbacks,
+}
+
+/// Events emitted by [`LogTableView`] to [`GpuiShellRoot`].
+#[derive(Debug, Clone)]
+pub enum LogTableEvent {
+    Action(AppAction),
+    RowClick(LogEvent),
+    OpenCellContextMenu(OpenCellContextMenu),
+    ScrollWheel(ScrollEvent),
+    MiddleDown(f32, f32),
+    BeginVScrollbarDrag(f32),
+    BeginHScrollbarDrag(f32),
+    BeginHeaderDrag {
+        col_name: String,
+        width: f32,
+        pointer_x: f32,
+    },
+    BeginColumnResize {
+        col_name: String,
+        start_width: f32,
+        pointer_x: f32,
+    },
+}
+
+/// Independent GPUI Entity for the Virtualized Log Table.
+pub struct LogTableView {
+    shell: WeakEntity<GpuiShellRoot>,
+    focus_handle: FocusHandle,
+}
+
+impl LogTableView {
+    pub fn new(shell: WeakEntity<GpuiShellRoot>, cx: &mut Context<Self>) -> Self {
+        Self {
+            shell,
+            focus_handle: cx.focus_handle(),
+        }
+    }
+}
+
+impl EventEmitter<LogTableEvent> for LogTableView {}
+
+impl Focusable for LogTableView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for LogTableView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(shell_entity) = self.shell.upgrade() else {
+            return Empty.into_any_element();
+        };
+        let shell = shell_entity.read(cx);
+        let Some(session) = shell.active_session() else {
+            return Empty.into_any_element();
+        };
+        let sid = session.session.id;
+        let Some(session_scroll) = shell.table_scroll_state(sid) else {
+            return Empty.into_any_element();
+        };
+        let tab = session.view.active_tab;
+        let vp = window.viewport_size();
+        let vw = f32::from(vp.width);
+        let vh = f32::from(vp.height);
+        let table_w = if session.view.shared.inspector.selected_log.is_some() {
+            let detail_w = (vw * session.view.shared.inspector.width_ratio)
+                .clamp(DETAIL_MIN_WIDTH, DETAIL_MAX_WIDTH);
+            (vw - detail_w).max(240.0)
+        } else {
+            vw
+        };
+
+        let weak_act = cx.entity().downgrade();
+        let weak_row = cx.entity().downgrade();
+        let weak_ctx = cx.entity().downgrade();
+        let weak_wheel = cx.entity().downgrade();
+        let weak_middle = cx.entity().downgrade();
+        let weak_vsb = cx.entity().downgrade();
+        let weak_hsb = cx.entity().downgrade();
+        let weak_hdr_drag = cx.entity().downgrade();
+        let weak_hdr_resize = cx.entity().downgrade();
+
+        let callbacks = TableCallbacks {
+            on_action: Some(Rc::new(move |action, _window, cx| {
+                let _ = weak_act.update(cx, |_, cx| {
+                    cx.emit(LogTableEvent::Action(action));
+                });
+            })),
+            on_row_click: Some(Rc::new(move |event, _window, cx| {
+                let _ = weak_row.update(cx, |_, cx| {
+                    cx.emit(LogTableEvent::RowClick(event));
+                });
+            })),
+            on_cell_context_menu: Some(Rc::new(move |menu, _window, cx| {
+                let _ = weak_ctx.update(cx, |_, cx| {
+                    cx.emit(LogTableEvent::OpenCellContextMenu(menu));
+                });
+            })),
+            on_scroll_wheel: Some(Rc::new(move |ev, _window, cx| {
+                let ev_cloned = ev.clone();
+                let _ = weak_wheel.update(cx, |_, cx| {
+                    cx.emit(LogTableEvent::ScrollWheel(ev_cloned));
+                });
+            })),
+            on_middle_down: Some(Rc::new(move |ox, oy, _window, cx| {
+                let _ = weak_middle.update(cx, |_, cx| {
+                    cx.emit(LogTableEvent::MiddleDown(ox, oy));
+                });
+            })),
+            on_vscrollbar_jump: Some(Rc::new(move |ratio, _window, cx| {
+                let _ = weak_vsb.update(cx, |_, cx| {
+                    cx.emit(LogTableEvent::BeginVScrollbarDrag(ratio));
+                });
+            })),
+            on_hscrollbar_jump: Some(Rc::new(move |ratio, _window, cx| {
+                let _ = weak_hsb.update(cx, |_, cx| {
+                    cx.emit(LogTableEvent::BeginHScrollbarDrag(ratio));
+                });
+            })),
+            header: TableHeaderCallbacks {
+                on_drag_start: Some(Rc::new(move |name, width, px_x, _window, cx| {
+                    let _ = weak_hdr_drag.update(cx, |_, cx| {
+                        cx.emit(LogTableEvent::BeginHeaderDrag {
+                            col_name: name,
+                            width,
+                            pointer_x: px_x,
+                        });
+                    });
+                })),
+                on_resize_start: Some(Rc::new(move |name, start_w, px_x, _window, cx| {
+                    let _ = weak_hdr_resize.update(cx, |_, cx| {
+                        cx.emit(LogTableEvent::BeginColumnResize {
+                            col_name: name,
+                            start_width: start_w,
+                            pointer_x: px_x,
+                        });
+                    });
+                })),
+            },
+        };
+
+        render_log_table_live(
+            self.shell.clone(),
+            sid,
+            session,
+            tab,
+            session_scroll.tab(tab),
+            Some((table_w, vh)),
+            shell.header_drag_pointer_x(),
+            shell.autoscroll_state(),
+            shell.theme(),
+            callbacks,
+        )
+    }
 }
 
 /// Computes custom scrollbar thumb geometry clamped inside `[0, viewport_extent]` with

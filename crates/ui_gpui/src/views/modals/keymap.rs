@@ -1,13 +1,17 @@
 //! Pure GPUI Zed-style Keymap editor modal (Stage 5).
 
-use super::key_customizer::KeyCustomizerState;
+use super::key_customizer::{
+    apply_customizer_binding, render_key_customizer_popup_interactive, KeyCustomizerCallbacks,
+    KeyCustomizerState,
+};
 use crate::components::ui::{
-    AppButton, ButtonVariant, IconButton, ModalContainer, TextInput, TextInputPaintHandler,
-    TextInputState,
+    AppButton, ButtonVariant, IconButton, ModalContainer, TextInput, TextInputEntity,
+    TextInputEvent, TextInputPaintHandler, TextInputState,
 };
 use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
-    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    div, px, AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use std::collections::HashSet;
@@ -80,6 +84,7 @@ pub type KeymapModalActionCallback = Rc<dyn Fn(&mut Window, &mut App) + 'static>
 #[derive(Default)]
 pub struct KeymapModalCallbacks {
     pub on_search_paint: Option<TextInputPaintHandler>,
+    pub search_input_entity: Option<gpui::Entity<TextInputEntity>>,
     pub on_focus_search: Option<KeymapModalActionCallback>,
     pub on_clear_search: Option<KeymapModalActionCallback>,
     pub on_toggle_record_search: Option<KeymapModalActionCallback>,
@@ -374,17 +379,22 @@ pub fn render_keymap_modal_interactive(
         search_box = search_box.on_paint(paint_cb);
     }
 
-    let mut search_row =
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(search_box.render(
-                search_input,
-                search_focused && !state.search_recording && state.customizer.is_none(),
-                theme,
-            ));
+    let search_el = if let Some(entity) = callbacks.search_input_entity {
+        entity.into_any_element()
+    } else {
+        search_box.render(
+            search_input,
+            search_focused && !state.search_recording && state.customizer.is_none(),
+            theme,
+        )
+    };
+
+    let mut search_row = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(search_el);
 
     if !state.search_query.is_empty() {
         let mut clear_btn =
@@ -747,6 +757,550 @@ pub fn render_keymap_modal_interactive(
     }
 
     modal.render(theme, body, Some(footer))
+}
+
+/// Events emitted by [`KeymapModal`].
+#[derive(Debug, Clone)]
+pub enum KeymapModalEvent {
+    Save(Box<KeymapManager>),
+    Cancel,
+}
+
+/// Independent GPUI Entity for the Zed-style Keyboard Shortcuts editor modal.
+pub struct KeymapModal {
+    state: KeymapModalState,
+    search_input: Entity<TextInputEntity>,
+    customizer_context_input: Entity<TextInputEntity>,
+    customizer_context_focused: bool,
+    keymap: KeymapManager,
+    theme: GpuiTheme,
+    focus_handle: FocusHandle,
+}
+
+impl KeymapModal {
+    pub fn new(current_manager: &KeymapManager, theme: GpuiTheme, cx: &mut Context<Self>) -> Self {
+        let search_input = cx.new(|cx| {
+            TextInputEntity::new("keymap-modal-search-input", theme.clone(), cx)
+                .with_placeholder("Type to search keybindings (e.g. 'zoom', 'search', 'Ctrl-F')...")
+                .with_leading_icon(IconName::MagnifyingGlass)
+                .with_bordered(true)
+                .with_height(26.0)
+        });
+        cx.subscribe(&search_input, |this, _entity, event, cx| match event {
+            TextInputEvent::Changed(query) => {
+                this.state.search_query = query.clone();
+                cx.notify();
+            }
+            TextInputEvent::Focused => {
+                this.state.search_recording = false;
+                this.customizer_context_focused = false;
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let customizer_context_input = cx.new(|cx| {
+            TextInputEntity::new("key-customizer-context-input", theme.clone(), cx)
+                .with_placeholder("e.g. Workspace > Table")
+                .with_bordered(true)
+                .with_height(28.0)
+        });
+        cx.subscribe(
+            &customizer_context_input,
+            |this, _entity, event, cx| match event {
+                TextInputEvent::Changed(text) => {
+                    if let Some(ref mut cust) = this.state.customizer {
+                        cust.context_text = text.clone();
+                    }
+                    cx.notify();
+                }
+                TextInputEvent::Focused => {
+                    if let Some(ref mut cust) = this.state.customizer {
+                        cust.is_recording_keystroke = false;
+                    }
+                    this.customizer_context_focused = true;
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+
+        Self {
+            state: KeymapModalState::new(current_manager),
+            search_input,
+            customizer_context_input,
+            customizer_context_focused: false,
+            keymap: current_manager.clone(),
+            theme,
+            focus_handle: cx.focus_handle(),
+        }
+    }
+
+    pub fn state(&self) -> &KeymapModalState {
+        &self.state
+    }
+
+    pub fn set_state(&mut self, state: KeymapModalState, cx: &mut Context<Self>) {
+        self.state = state;
+        cx.notify();
+    }
+
+    pub fn active_input_focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.state.search_recording {
+            self.focus_handle.clone()
+        } else if let Some(ref cust) = self.state.customizer {
+            if !cust.is_recording_keystroke && self.customizer_context_focused {
+                self.customizer_context_input.read(cx).focus_handle(cx)
+            } else {
+                self.focus_handle.clone()
+            }
+        } else {
+            self.search_input.read(cx).focus_handle(cx)
+        }
+    }
+
+    pub fn is_focus_handle(&self, handle: &FocusHandle, cx: &App) -> bool {
+        self.focus_handle == *handle
+            || self.search_input.read(cx).focus_handle(cx) == *handle
+            || self.customizer_context_input.read(cx).focus_handle(cx) == *handle
+    }
+
+    pub fn update_theme(&mut self, theme: GpuiTheme, cx: &mut Context<Self>) {
+        self.theme = theme.clone();
+        let t1 = theme.clone();
+        self.search_input
+            .update(cx, |input, cx| input.set_theme(t1, cx));
+        self.customizer_context_input
+            .update(cx, |input, cx| input.set_theme(theme, cx));
+        cx.notify();
+    }
+
+    /// Handles `DismissTopLayer` for search recording or the nested customizer popup.
+    /// Returns `true` if a sub-layer was dismissed, `false` if the whole modal should close.
+    pub fn dismiss_top_layer(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.state.search_recording {
+            self.state.search_recording = false;
+            cx.notify();
+            return true;
+        }
+        if let Some(ref mut cust) = self.state.customizer {
+            if cust.is_recording_keystroke {
+                cust.is_recording_keystroke = false;
+                cx.notify();
+                return true;
+            }
+            self.state.close_customizer();
+            self.customizer_context_focused = false;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn handle_recording_or_customizer_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.state.customizer.is_none() && !self.state.search_recording {
+            return false;
+        }
+
+        let ks = &event.keystroke;
+        let no_mods = !ks.modifiers.control
+            && !ks.modifiers.alt
+            && !ks.modifiers.shift
+            && !ks.modifiers.platform;
+
+        if self.state.search_recording {
+            if no_mods && (ks.key == "escape" || ks.key == "enter") {
+                self.state.search_recording = false;
+                cx.notify();
+                cx.stop_propagation();
+                return true;
+            }
+            if let Some(recorded) = Keystroke::from_gpui_keystroke(ks) {
+                let formatted = format_keystroke_zed(&recorded);
+                self.state.search_query = formatted.clone();
+                self.state.search_recording = false;
+                self.search_input
+                    .update(cx, |input, cx| input.set_text(formatted, cx));
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return true;
+        }
+
+        let is_recording = self
+            .state
+            .customizer
+            .as_ref()
+            .is_some_and(|c| c.is_recording_keystroke);
+
+        if is_recording {
+            if no_mods && ks.key == "escape" {
+                if let Some(ref mut cust) = self.state.customizer {
+                    cust.is_recording_keystroke = false;
+                }
+                cx.notify();
+                cx.stop_propagation();
+                return true;
+            }
+            if let Some(recorded) = Keystroke::from_gpui_keystroke(ks) {
+                if let Some(ref mut cust) = self.state.customizer {
+                    cust.pending_keystroke = Some(recorded);
+                    cust.is_recording_keystroke = false;
+                }
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return true;
+        }
+
+        if no_mods && ks.key == "escape" {
+            self.state.close_customizer();
+            self.customizer_context_focused = false;
+            cx.notify();
+            cx.stop_propagation();
+            return true;
+        }
+
+        if no_mods && ks.key == "enter" {
+            if self.customizer_context_focused {
+                if let Some(cust) = self.state.customizer.clone() {
+                    if apply_customizer_binding(&mut self.state.draft, &cust).is_ok() {
+                        self.state.close_customizer();
+                        self.customizer_context_focused = false;
+                    }
+                }
+            } else if let Some(ref mut cust) = self.state.customizer {
+                cust.is_recording_keystroke = true;
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return true;
+        }
+
+        if self.customizer_context_focused {
+            let has_shortcut_mod =
+                ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform;
+            if has_shortcut_mod {
+                cx.stop_propagation();
+            }
+            return true;
+        }
+
+        cx.stop_propagation();
+        true
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.handle_recording_or_customizer_key_down(event, cx) {
+            return;
+        }
+
+        if let Some(action) = self
+            .keymap
+            .resolve_gpui_keystroke(&event.keystroke, &KeyContext::Modal)
+        {
+            match action {
+                KeyAction::Dismiss => {
+                    cx.stop_propagation();
+                    cx.emit(KeymapModalEvent::Cancel);
+                }
+                KeyAction::ConfirmSelection => {
+                    cx.stop_propagation();
+                    cx.emit(KeymapModalEvent::Save(Box::new(self.state.draft.clone())));
+                }
+                KeyAction::Quit
+                | KeyAction::ZoomIn
+                | KeyAction::ZoomOut
+                | KeyAction::ResetZoom
+                | KeyAction::OpenKeymapModal
+                | KeyAction::ToggleProjectPicker
+                | KeyAction::PreviousSession
+                | KeyAction::NextSession
+                | KeyAction::ToggleRemoteServers
+                | KeyAction::OpenLaunchModal
+                | KeyAction::OpenColumnsModal
+                | KeyAction::RestartSource
+                | KeyAction::ToggleLatch
+                | KeyAction::ToggleStreamView
+                | KeyAction::SelectMainView
+                | KeyAction::SelectRawView
+                | KeyAction::ViewRawContext
+                | KeyAction::FocusFilter
+                | KeyAction::ToggleSearchHistory
+                | KeyAction::CommitSearch
+                | KeyAction::ClearSearch
+                | KeyAction::SelectNext
+                | KeyAction::SelectPrev
+                | KeyAction::Back
+                | KeyAction::TabComplete
+                | KeyAction::ScrollLeft
+                | KeyAction::ScrollRight
+                | KeyAction::ScrollToLeft
+                | KeyAction::PageUp
+                | KeyAction::PageDown
+                | KeyAction::ScrollToTop
+                | KeyAction::ScrollToBottom
+                | KeyAction::CopySelection
+                | KeyAction::Unbind => {}
+            }
+        }
+    }
+}
+
+impl EventEmitter<KeymapModalEvent> for KeymapModal {}
+
+impl Focusable for KeymapModal {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for KeymapModal {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let km_query = self.state.search_query.clone();
+        if self.search_input.read(cx).text() != km_query {
+            self.search_input
+                .update(cx, |input, cx| input.set_text(km_query, cx));
+        }
+        if let Some(ref cust) = self.state.customizer {
+            let ctx_text = cust.context_text.clone();
+            if self.customizer_context_input.read(cx).text() != ctx_text {
+                self.customizer_context_input
+                    .update(cx, |input, cx| input.set_text(ctx_text, cx));
+            }
+        }
+
+        let vp = window.viewport_size();
+        let viewport_size = Some((f32::from(vp.width), f32::from(vp.height)));
+        let search_ime_active = !self.state.search_recording && self.state.customizer.is_none();
+        let search_fallback = self.search_input.read(cx).state().clone();
+
+        let weak_focus = cx.entity().downgrade();
+        let weak_clear = cx.entity().downgrade();
+        let weak_rec = cx.entity().downgrade();
+        let weak_ctx = cx.entity().downgrade();
+        let weak_edit = cx.entity().downgrade();
+        let weak_reset_row = cx.entity().downgrade();
+        let weak_remove_row = cx.entity().downgrade();
+        let weak_reset_all = cx.entity().downgrade();
+        let weak_save = cx.entity().downgrade();
+        let weak_cancel = cx.entity().downgrade();
+
+        let keymap_modal_el = render_keymap_modal_interactive(
+            &self.state,
+            &search_fallback,
+            search_ime_active,
+            viewport_size,
+            &self.theme,
+            KeymapModalCallbacks {
+                on_search_paint: None,
+                search_input_entity: search_ime_active.then(|| self.search_input.clone()),
+                on_focus_search: Some(Rc::new(move |_window, cx| {
+                    let _ = weak_focus.update(cx, |this, cx| {
+                        this.state.search_recording = false;
+                        this.customizer_context_focused = false;
+                        cx.notify();
+                    });
+                })),
+                on_clear_search: Some(Rc::new(move |_window, cx| {
+                    let _ = weak_clear.update(cx, |this, cx| {
+                        this.search_input.update(cx, |input, cx| input.clear(cx));
+                        this.state.search_query.clear();
+                        this.state.search_recording = false;
+                        cx.notify();
+                    });
+                })),
+                on_toggle_record_search: Some(Rc::new(move |_window, cx| {
+                    let _ = weak_rec.update(cx, |this, cx| {
+                        this.state.search_recording = !this.state.search_recording;
+                        if this.state.search_recording {
+                            this.state.search_query.clear();
+                            this.search_input.update(cx, |input, cx| input.clear(cx));
+                        }
+                        this.state.close_customizer();
+                        this.customizer_context_focused = false;
+                        cx.notify();
+                    });
+                })),
+                on_select_context_filter: Some(Rc::new(move |ctx_opt, _window, cx| {
+                    let _ = weak_ctx.update(cx, |this, cx| {
+                        this.state.selected_context = ctx_opt.clone();
+                        cx.notify();
+                    });
+                })),
+                on_edit_row: Some(Rc::new(move |action, context, ks, _window, cx| {
+                    let _ = weak_edit.update(cx, |this, cx| {
+                        this.state
+                            .open_customizer(action.clone(), context.clone(), ks);
+                        this.customizer_context_input.update(cx, |input, cx| {
+                            input.set_text(context.display_path().to_string(), cx);
+                        });
+                        this.customizer_context_focused = false;
+                        cx.notify();
+                    });
+                })),
+                on_reset_row: Some(Rc::new(move |action, context, _window, cx| {
+                    let _ = weak_reset_row.update(cx, |this, cx| {
+                        let def_keys =
+                            KeymapManager::new().keystrokes_for_action(&action, &context);
+                        this.state.draft.remove_action_binding(&action, &context);
+                        for def_ks in def_keys {
+                            this.state.draft.bind_keystroke(
+                                def_ks,
+                                action.clone(),
+                                context.clone(),
+                            );
+                        }
+                        cx.notify();
+                    });
+                })),
+                on_remove_row: Some(Rc::new(move |action, context, ks_opt, _window, cx| {
+                    let _ = weak_remove_row.update(cx, |this, cx| {
+                        if let Some(ks) = ks_opt {
+                            this.state.draft.remove_keystroke(&ks, &context);
+                        } else {
+                            this.state.draft.remove_action_binding(&action, &context);
+                        }
+                        cx.notify();
+                    });
+                })),
+                on_reset_all: Some(Rc::new(move |_window, cx| {
+                    let _ = weak_reset_all.update(cx, |this, cx| {
+                        this.state.draft.clear();
+                        this.state.draft.register_defaults();
+                        cx.notify();
+                    });
+                })),
+                on_save: Some(Rc::new(move |_window, cx| {
+                    let _ = weak_save.update(cx, |this, cx| {
+                        cx.emit(KeymapModalEvent::Save(Box::new(this.state.draft.clone())));
+                    });
+                })),
+                on_cancel: Some(Rc::new(move |_window, cx| {
+                    let _ = weak_cancel.update(cx, |_this, cx| {
+                        cx.emit(KeymapModalEvent::Cancel);
+                    });
+                })),
+            },
+        );
+
+        let content = if self.state.customizer.is_some() {
+            let weak_c_rec = cx.entity().downgrade();
+            let weak_c_clear = cx.entity().downgrade();
+            let weak_c_focus = cx.entity().downgrade();
+            let weak_c_select_ctx = cx.entity().downgrade();
+            let weak_c_filter = cx.entity().downgrade();
+            let weak_c_save = cx.entity().downgrade();
+            let weak_c_cancel = cx.entity().downgrade();
+            let ctx_fallback = self.customizer_context_input.read(cx).state().clone();
+
+            let customizer_el = render_key_customizer_popup_interactive(
+                &self.state,
+                &ctx_fallback,
+                self.customizer_context_focused,
+                viewport_size,
+                &self.theme,
+                KeyCustomizerCallbacks {
+                    on_toggle_recording: Some(Rc::new(move |_window, cx| {
+                        let _ = weak_c_rec.update(cx, |this, cx| {
+                            if let Some(ref mut cust) = this.state.customizer {
+                                cust.is_recording_keystroke = !cust.is_recording_keystroke;
+                                if cust.is_recording_keystroke {
+                                    this.customizer_context_focused = false;
+                                }
+                            }
+                            cx.notify();
+                        });
+                    })),
+                    on_clear_keystroke: Some(Rc::new(move |_window, cx| {
+                        let _ = weak_c_clear.update(cx, |this, cx| {
+                            if let Some(ref mut cust) = this.state.customizer {
+                                cust.pending_keystroke = None;
+                                cust.is_recording_keystroke = false;
+                            }
+                            cx.notify();
+                        });
+                    })),
+                    on_focus_context: Some(Rc::new(move |_window, cx| {
+                        let _ = weak_c_focus.update(cx, |this, cx| {
+                            if let Some(ref mut cust) = this.state.customizer {
+                                cust.is_recording_keystroke = false;
+                            }
+                            this.customizer_context_focused = true;
+                            cx.notify();
+                        });
+                    })),
+                    on_context_paint: None,
+                    context_input_entity: Some(self.customizer_context_input.clone()),
+                    on_select_context: Some(Rc::new(move |path, _window, cx| {
+                        let _ = weak_c_select_ctx.update(cx, |this, cx| {
+                            if let Some(ref mut cust) = this.state.customizer {
+                                cust.context_text = path.clone();
+                                cust.is_recording_keystroke = false;
+                            }
+                            this.customizer_context_input
+                                .update(cx, |input, cx| input.set_text(path, cx));
+                            cx.notify();
+                        });
+                    })),
+                    on_filter_conflict_shortcut: Some(Rc::new(move |shortcut, _window, cx| {
+                        let _ = weak_c_filter.update(cx, |this, cx| {
+                            this.state.search_query = shortcut.clone();
+                            this.state.close_customizer();
+                            this.search_input
+                                .update(cx, |input, cx| input.set_text(shortcut, cx));
+                            this.customizer_context_focused = false;
+                            cx.notify();
+                        });
+                    })),
+                    on_save: Some(Rc::new(move |_window, cx| {
+                        let _ = weak_c_save.update(cx, |this, cx| {
+                            if let Some(cust) = this.state.customizer.clone() {
+                                if apply_customizer_binding(&mut this.state.draft, &cust).is_ok() {
+                                    this.state.close_customizer();
+                                    this.customizer_context_focused = false;
+                                }
+                            }
+                            cx.notify();
+                        });
+                    })),
+                    on_cancel: Some(Rc::new(move |_window, cx| {
+                        let _ = weak_c_cancel.update(cx, |this, cx| {
+                            this.state.close_customizer();
+                            this.customizer_context_focused = false;
+                            cx.notify();
+                        });
+                    })),
+                },
+            );
+
+            div()
+                .absolute()
+                .inset_0()
+                .child(keymap_modal_el)
+                .child(customizer_el)
+                .into_any_element()
+        } else {
+            keymap_modal_el
+        };
+
+        div()
+            .absolute()
+            .inset_0()
+            .track_focus(&self.focus_handle)
+            .key_context("Modal")
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .child(content)
+    }
 }
 
 #[cfg(test)]

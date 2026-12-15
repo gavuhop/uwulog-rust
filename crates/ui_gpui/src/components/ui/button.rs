@@ -1,9 +1,10 @@
 //! Pure GPUI Button primitives (`AppButton`, `IconButton`, `TabButton`).
 
-use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
+use crate::components::ui::tooltip::tooltip_view;
+use crate::theme::{theme_from_cx, ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
     div, transparent_black, AnyElement, App, ClickEvent, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use uwu_icons::{gpui_svg, IconName};
 
@@ -116,6 +117,7 @@ fn resolve_variant_colors(
 }
 
 /// General-purpose pure GPUI button builder matching Zed/uwulog sizing & tokens.
+#[derive(IntoElement)]
 pub struct AppButton {
     pub id: String,
     pub label: Option<String>,
@@ -125,6 +127,8 @@ pub struct AppButton {
     pub full_width: bool,
     pub align_left: bool,
     pub bordered: bool,
+    tooltip: Option<SharedString>,
+    theme: Option<GpuiTheme>,
     on_click: Option<ButtonClickHandler>,
 }
 
@@ -139,6 +143,8 @@ impl AppButton {
             full_width: false,
             align_left: false,
             bordered: false,
+            tooltip: None,
+            theme: None,
             on_click: None,
         }
     }
@@ -179,6 +185,18 @@ impl AppButton {
         self
     }
 
+    /// Attaches a native GPUI tooltip to this button.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Overrides the theme used when rendering via [`RenderOnce`].
+    pub fn theme(mut self, theme: GpuiTheme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+
     /// Attaches an interactive click callback to this button.
     pub fn on_click(
         mut self,
@@ -207,6 +225,11 @@ impl AppButton {
 
     /// Renders this button into a pure GPUI [`AnyElement`].
     pub fn render(self, theme: &GpuiTheme) -> AnyElement {
+        self.render_with_theme(theme)
+    }
+
+    /// Renders this button with an explicit [`GpuiTheme`].
+    pub fn render_with_theme(self, theme: &GpuiTheme) -> AnyElement {
         let height = self.height();
         let (font_size, padding_x, radius, icon_size) = if self.small {
             (12.0, 7.0, 4.0, 12.0)
@@ -279,18 +302,31 @@ impl AppButton {
         if let Some(label) = self.label {
             el = el.child(div().child(label));
         }
+        if let Some(tip) = self.tooltip {
+            el = el.tooltip(tooltip_view(tip));
+        }
 
         el.into_any_element()
     }
 }
 
+impl RenderOnce for AppButton {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.take().unwrap_or_else(|| theme_from_cx(cx));
+        self.render_with_theme(&theme)
+    }
+}
+
 /// Square icon-only button primitive (`IconButton`).
+#[derive(IntoElement)]
 pub struct IconButton {
     pub id: String,
     pub icon: ButtonIcon,
     pub variant: ButtonVariant,
     pub selected: bool,
     pub size: f32,
+    tooltip: Option<SharedString>,
+    theme: Option<GpuiTheme>,
     on_click: Option<ButtonClickHandler>,
 }
 
@@ -302,6 +338,8 @@ impl IconButton {
             variant: ButtonVariant::Ghost,
             selected: false,
             size: BUTTON_HEIGHT_NORMAL,
+            tooltip: None,
+            theme: None,
             on_click: None,
         }
     }
@@ -321,6 +359,18 @@ impl IconButton {
         self
     }
 
+    /// Attaches a native GPUI tooltip to this icon button.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Overrides the theme used when rendering via [`RenderOnce`].
+    pub fn theme(mut self, theme: GpuiTheme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+
     /// Attaches an interactive click callback to this icon button.
     pub fn on_click(
         mut self,
@@ -332,6 +382,11 @@ impl IconButton {
 
     /// Renders this square icon button into a pure GPUI [`AnyElement`].
     pub fn render(self, theme: &GpuiTheme) -> AnyElement {
+        self.render_with_theme(theme)
+    }
+
+    /// Renders this square icon button with an explicit [`GpuiTheme`].
+    pub fn render_with_theme(self, theme: &GpuiTheme) -> AnyElement {
         let effective_variant = if self.selected {
             ButtonVariant::Selected
         } else {
@@ -385,18 +440,31 @@ impl IconButton {
                 el = el.child(div().text_size(ui_rem(icon_px)).child(glyph));
             }
         }
+        if let Some(tip) = self.tooltip {
+            el = el.tooltip(tooltip_view(tip));
+        }
 
         el.into_any_element()
     }
 }
 
+impl RenderOnce for IconButton {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.take().unwrap_or_else(|| theme_from_cx(cx));
+        self.render_with_theme(&theme)
+    }
+}
+
 /// Tab button primitive with optional numeric count badge.
+#[derive(IntoElement)]
 pub struct TabButton {
     pub id: String,
     pub label: String,
     pub active: bool,
     pub enabled: bool,
     pub badge_count: Option<usize>,
+    tooltip: Option<SharedString>,
+    theme: Option<GpuiTheme>,
     on_click: Option<ButtonClickHandler>,
 }
 
@@ -408,6 +476,8 @@ impl TabButton {
             active,
             enabled: true,
             badge_count: None,
+            tooltip: None,
+            theme: None,
             on_click: None,
         }
     }
@@ -422,6 +492,18 @@ impl TabButton {
         self
     }
 
+    /// Attaches a native GPUI tooltip to this tab button.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Overrides the theme used when rendering via [`RenderOnce`].
+    pub fn theme(mut self, theme: GpuiTheme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+
     /// Attaches an interactive click callback (invoked only when `enabled == true`).
     pub fn on_click(
         mut self,
@@ -433,6 +515,11 @@ impl TabButton {
 
     /// Renders this tab button into a pure GPUI [`AnyElement`].
     pub fn render(self, theme: &GpuiTheme) -> AnyElement {
+        self.render_with_theme(theme)
+    }
+
+    /// Renders this tab button with an explicit [`GpuiTheme`].
+    pub fn render_with_theme(self, theme: &GpuiTheme) -> AnyElement {
         let (bg, fg, border) = if self.active {
             (
                 theme.surfaces.surface1,
@@ -496,8 +583,18 @@ impl TabButton {
                     .child(uwu_ui_core::theme::format_number(count)),
             );
         }
+        if let Some(tip) = self.tooltip {
+            el = el.tooltip(tooltip_view(tip));
+        }
 
         el.into_any_element()
+    }
+}
+
+impl RenderOnce for TabButton {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.take().unwrap_or_else(|| theme_from_cx(cx));
+        self.render_with_theme(&theme)
     }
 }
 
@@ -650,5 +747,43 @@ mod tests {
         assert_eq!(icon_clicks.load(Ordering::SeqCst), 1);
         assert_eq!(enabled_tab_clicks.load(Ordering::SeqCst), 1);
         assert_eq!(disabled_tab_clicks.load(Ordering::SeqCst), 0);
+    }
+
+    #[gpui::test]
+    async fn buttons_render_once_with_tooltips_and_global_theme(cx: &mut gpui::TestAppContext) {
+        use crate::components::ui::v_flex;
+        use crate::theme::{theme_from_cx, GlobalGpuiTheme};
+        use gpui::{Context, Render};
+
+        struct RenderOnceHost {
+            expected_accent: Hsla,
+        }
+        impl Render for RenderOnceHost {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                assert_eq!(theme_from_cx(cx).text.accent, self.expected_accent);
+                v_flex()
+                    .child(
+                        AppButton::new("ro-app-btn")
+                            .label("Run")
+                            .tooltip("Run Command"),
+                    )
+                    .child(IconButton::new("ro-icon-btn", IconName::Settings).tooltip("Settings"))
+                    .child(
+                        TabButton::new("ro-tab-btn", "Main", true)
+                            .badge(4)
+                            .tooltip("Filtered Logs"),
+                    )
+            }
+        }
+
+        let theme = core_theme_to_gpui(&presets::nord_dimmed());
+        let expected_accent = theme.text.accent;
+        cx.update(|cx| cx.set_global(GlobalGpuiTheme(theme)));
+        let (_view, cx) =
+            cx.add_window_view(move |_window, _cx| RenderOnceHost { expected_accent });
+        cx.run_until_parked();
+
+        assert!(cx.debug_bounds("ro-app-btn").is_some());
+        assert!(cx.debug_bounds("ro-icon-btn").is_some());
     }
 }

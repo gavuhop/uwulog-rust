@@ -2,19 +2,21 @@
 
 use crate::components::ui::card::render_titled_card;
 use crate::components::ui::{
-    AppButton, ButtonVariant, IconButton, ModalContainer, TextInput, TextInputPaintHandler,
-    TextInputState,
+    AppButton, ButtonVariant, IconButton, ModalContainer, TextInput, TextInputEntity,
+    TextInputEvent, TextInputPaintHandler, TextInputState,
 };
 use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
-    canvas, div, px, transparent_black, AnyElement, App, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, px, transparent_black, AnyElement, App, AppContext, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Window,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
 use uwu_core_keymap::{KeyAction, KeyContext, KeymapManager};
 use uwu_icons::{gpui_svg, IconName};
-use uwu_ui_core::state::{ColumnModalDraft, ColumnState};
+use uwu_ui_core::state::{ColumnItem, ColumnModalDraft, ColumnState};
 
 const MODAL_SWAP_THRESHOLD_PX: f32 = 6.0;
 
@@ -36,6 +38,7 @@ pub type ColumnRowSpansCell = Rc<RefCell<Vec<(usize, f32, f32)>>>;
 #[derive(Default)]
 pub struct ColumnsModalCallbacks {
     pub on_filter_paint: Option<TextInputPaintHandler>,
+    pub filter_input_entity: Option<gpui::Entity<TextInputEntity>>,
     pub on_clear_filter: Option<ColumnModalActionCallback>,
     pub on_toggle_column: Option<ColumnToggleCallback>,
     pub on_set_filtered_visibility: Option<ColumnBulkVisibilityCallback>,
@@ -166,12 +169,18 @@ pub fn render_columns_modal_interactive(
         filter_box = filter_box.on_paint(paint_cb);
     }
 
+    let filter_el = if let Some(entity) = callbacks.filter_input_entity {
+        entity.into_any_element()
+    } else {
+        filter_box.render(filter_input, true, theme)
+    };
+
     let mut search_row = div()
         .w_full()
         .flex()
         .items_center()
         .gap(px(6.0))
-        .child(filter_box.render(filter_input, true, theme));
+        .child(filter_el);
 
     if !draft.filter_query.is_empty() {
         let mut clear_btn =
@@ -632,6 +641,292 @@ pub fn render_columns_modal_interactive(
     }
 
     modal.render(theme, body, Some(footer))
+}
+
+/// Events emitted by [`ColumnsModal`].
+#[derive(Debug, Clone)]
+pub enum ColumnsModalEvent {
+    Apply(Vec<ColumnItem>),
+    Cancel,
+}
+
+/// Independent GPUI Entity for the Table Columns & Ordering modal.
+pub struct ColumnsModal {
+    draft: ColumnModalDraft,
+    reset_columns: Vec<ColumnItem>,
+    filter_input: Entity<TextInputEntity>,
+    row_spans: ColumnRowSpansCell,
+    keymap: KeymapManager,
+    theme: GpuiTheme,
+    focus_handle: FocusHandle,
+}
+
+impl ColumnsModal {
+    pub fn new(
+        draft: ColumnModalDraft,
+        reset_columns: Vec<ColumnItem>,
+        keymap: KeymapManager,
+        theme: GpuiTheme,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let initial_query = draft.filter_query.clone();
+        let filter_input = cx.new(|cx| {
+            let mut e = TextInputEntity::new("columns-modal-filter-input", theme.clone(), cx)
+                .with_placeholder("Filter column keys...")
+                .with_leading_icon(IconName::MagnifyingGlass)
+                .with_bordered(true)
+                .with_height(26.0);
+            if !initial_query.is_empty() {
+                e.set_text(initial_query, cx);
+            }
+            e
+        });
+        cx.subscribe(&filter_input, |this, _entity, event, cx| {
+            if let TextInputEvent::Changed(query) = event {
+                this.draft.filter_query = query.clone();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        Self {
+            draft,
+            reset_columns,
+            filter_input,
+            row_spans: Rc::new(RefCell::new(Vec::new())),
+            keymap,
+            theme,
+            focus_handle: cx.focus_handle(),
+        }
+    }
+
+    pub fn draft(&self) -> &ColumnModalDraft {
+        &self.draft
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.draft.dragged_index.is_some()
+    }
+
+    pub fn filter_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.filter_input.read(cx).focus_handle(cx)
+    }
+
+    pub fn is_focus_handle(&self, handle: &FocusHandle, cx: &App) -> bool {
+        self.focus_handle == *handle || self.filter_input.read(cx).focus_handle(cx) == *handle
+    }
+
+    pub fn update_theme(&mut self, theme: GpuiTheme, cx: &mut Context<Self>) {
+        self.theme = theme.clone();
+        self.filter_input
+            .update(cx, |input, cx| input.set_theme(theme, cx));
+        cx.notify();
+    }
+
+    pub fn update_keymap(&mut self, keymap: KeymapManager, cx: &mut Context<Self>) {
+        self.keymap = keymap;
+        cx.notify();
+    }
+
+    pub fn handle_pointer_move(&mut self, pointer_y: f32, cx: &mut Context<Self>) -> bool {
+        if self.draft.dragged_index.is_none() {
+            return false;
+        }
+        let spans = self.row_spans.borrow().clone();
+        let matching = filter_column_draft_indices(&self.draft);
+        let swapped =
+            check_and_apply_modal_swap(&mut self.draft, &matching, &spans, Some(pointer_y));
+        if swapped {
+            cx.notify();
+        }
+        swapped
+    }
+
+    pub fn handle_pointer_up(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.draft.dragged_index.take().is_some() {
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(action) = self
+            .keymap
+            .resolve_gpui_keystroke(&event.keystroke, &KeyContext::Modal)
+        {
+            match action {
+                KeyAction::Dismiss => {
+                    cx.stop_propagation();
+                    cx.emit(ColumnsModalEvent::Cancel);
+                }
+                KeyAction::ConfirmSelection => {
+                    cx.stop_propagation();
+                    cx.emit(ColumnsModalEvent::Apply(self.draft.columns.clone()));
+                }
+                KeyAction::Quit
+                | KeyAction::ZoomIn
+                | KeyAction::ZoomOut
+                | KeyAction::ResetZoom
+                | KeyAction::OpenKeymapModal
+                | KeyAction::ToggleProjectPicker
+                | KeyAction::PreviousSession
+                | KeyAction::NextSession
+                | KeyAction::ToggleRemoteServers
+                | KeyAction::OpenLaunchModal
+                | KeyAction::OpenColumnsModal
+                | KeyAction::RestartSource
+                | KeyAction::ToggleLatch
+                | KeyAction::ToggleStreamView
+                | KeyAction::SelectMainView
+                | KeyAction::SelectRawView
+                | KeyAction::ViewRawContext
+                | KeyAction::FocusFilter
+                | KeyAction::ToggleSearchHistory
+                | KeyAction::CommitSearch
+                | KeyAction::ClearSearch
+                | KeyAction::SelectNext
+                | KeyAction::SelectPrev
+                | KeyAction::Back
+                | KeyAction::TabComplete
+                | KeyAction::ScrollLeft
+                | KeyAction::ScrollRight
+                | KeyAction::ScrollToLeft
+                | KeyAction::PageUp
+                | KeyAction::PageDown
+                | KeyAction::ScrollToTop
+                | KeyAction::ScrollToBottom
+                | KeyAction::CopySelection
+                | KeyAction::Unbind => {}
+            }
+        }
+    }
+}
+
+impl EventEmitter<ColumnsModalEvent> for ColumnsModal {}
+
+impl Focusable for ColumnsModal {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for ColumnsModal {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let draft_query = self.draft.filter_query.clone();
+        if self.filter_input.read(cx).text() != draft_query {
+            self.filter_input
+                .update(cx, |input, cx| input.set_text(draft_query, cx));
+        }
+
+        let vp = window.viewport_size();
+        let viewport_size = Some((f32::from(vp.width), f32::from(vp.height)));
+        let filter_fallback = self.filter_input.read(cx).state().clone();
+
+        let weak_clear = cx.entity().downgrade();
+        let weak_toggle = cx.entity().downgrade();
+        let weak_bulk = cx.entity().downgrade();
+        let weak_reorder = cx.entity().downgrade();
+        let weak_drag = cx.entity().downgrade();
+        let weak_reset = cx.entity().downgrade();
+        let weak_apply = cx.entity().downgrade();
+        let weak_cancel = cx.entity().downgrade();
+
+        let modal = render_columns_modal_interactive(
+            &self.draft,
+            &filter_fallback,
+            &self.keymap,
+            viewport_size,
+            &self.theme,
+            ColumnsModalCallbacks {
+                on_filter_paint: None,
+                filter_input_entity: Some(self.filter_input.clone()),
+                on_clear_filter: Some(Rc::new(move |_window, cx| {
+                    let _ = weak_clear.update(cx, |this, cx| {
+                        this.filter_input.update(cx, |input, cx| input.clear(cx));
+                        this.draft.filter_query.clear();
+                        cx.notify();
+                    });
+                })),
+                on_toggle_column: Some(Rc::new(move |idx, _window, cx| {
+                    let _ = weak_toggle.update(cx, |this, cx| {
+                        if let Some(col) = this.draft.columns.get_mut(idx) {
+                            col.visible = !col.visible;
+                            cx.notify();
+                        }
+                    });
+                })),
+                on_set_filtered_visibility: Some(Rc::new(move |visible, _window, cx| {
+                    let _ = weak_bulk.update(cx, |this, cx| {
+                        let matching = filter_column_draft_indices(&this.draft);
+                        for idx in matching {
+                            if let Some(col) = this.draft.columns.get_mut(idx) {
+                                col.visible = visible;
+                            }
+                        }
+                        cx.notify();
+                    });
+                })),
+                on_reorder: Some(Rc::new(move |from_idx, to_idx, _window, cx| {
+                    let _ = weak_reorder.update(cx, |this, cx| {
+                        if from_idx < this.draft.columns.len() && to_idx < this.draft.columns.len()
+                        {
+                            this.draft.columns.swap(from_idx, to_idx);
+                            cx.notify();
+                        }
+                    });
+                })),
+                on_drag_start: Some(Rc::new(move |idx, _window, cx| {
+                    let _ = weak_drag.update(cx, |this, cx| {
+                        this.draft.dragged_index = Some(idx);
+                        cx.notify();
+                    });
+                })),
+                row_y_spans: Some(Rc::clone(&self.row_spans)),
+                on_reset_defaults: Some(Rc::new(move |_window, cx| {
+                    let _ = weak_reset.update(cx, |this, cx| {
+                        this.draft.columns = this.reset_columns.clone();
+                        this.draft.did_reset = true;
+                        this.draft.dragged_index = None;
+                        cx.notify();
+                    });
+                })),
+                on_apply: Some(Rc::new(move |_window, cx| {
+                    let _ = weak_apply.update(cx, |this, cx| {
+                        cx.emit(ColumnsModalEvent::Apply(this.draft.columns.clone()));
+                    });
+                })),
+                on_cancel: Some(Rc::new(move |_window, cx| {
+                    let _ = weak_cancel.update(cx, |_this, cx| {
+                        cx.emit(ColumnsModalEvent::Cancel);
+                    });
+                })),
+            },
+        );
+
+        div()
+            .absolute()
+            .inset_0()
+            .track_focus(&self.focus_handle)
+            .key_context("Modal")
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                this.handle_pointer_move(f32::from(event.position.y), cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    this.handle_pointer_up(cx);
+                }),
+            )
+            .child(modal)
+    }
 }
 
 trait FluentWhen: Sized {

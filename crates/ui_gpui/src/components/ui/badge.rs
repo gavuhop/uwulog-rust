@@ -1,10 +1,15 @@
 //! Pure GPUI pill badge component (`CountBadge`).
 
-use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
-use gpui::{div, px, transparent_black, AnyElement, Hsla, IntoElement, ParentElement, Styled};
+use crate::components::ui::tooltip::tooltip_view;
+use crate::theme::{theme_from_cx, ui_rem, GpuiTheme, StyledTypography};
+use gpui::{
+    div, px, transparent_black, AnyElement, App, Hsla, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+};
 use uwu_icons::{gpui_svg, IconName};
 
 /// Compact pill badge displaying numeric counters, optional icon, and status dot.
+#[derive(IntoElement)]
 pub struct CountBadge {
     pub text: String,
     pub icon: Option<IconName>,
@@ -12,6 +17,9 @@ pub struct CountBadge {
     pub text_color: Option<Hsla>,
     pub bg_color: Option<Hsla>,
     pub framed: bool,
+    id: Option<String>,
+    tooltip: Option<SharedString>,
+    theme: Option<GpuiTheme>,
 }
 
 impl CountBadge {
@@ -23,6 +31,9 @@ impl CountBadge {
             text_color: None,
             bg_color: None,
             framed: true,
+            id: None,
+            tooltip: None,
+            theme: None,
         }
     }
 
@@ -51,6 +62,24 @@ impl CountBadge {
         self
     }
 
+    /// Sets an explicit GPUI element ID (used when attaching interactive tooltips).
+    pub fn id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// Attaches a native GPUI tooltip to this badge.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Overrides the theme used when rendering via [`RenderOnce`].
+    pub fn theme(mut self, theme: GpuiTheme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+
     /// Resolves `(background, foreground)` strictly from overrides or `theme` tokens.
     #[inline]
     pub fn resolved_colors(&self, theme: &GpuiTheme) -> (Hsla, Hsla) {
@@ -65,6 +94,11 @@ impl CountBadge {
 
     /// Renders this pill badge into a pure GPUI [`AnyElement`].
     pub fn render(self, theme: &GpuiTheme) -> AnyElement {
+        self.render_with_theme(theme)
+    }
+
+    /// Renders this pill badge with an explicit [`GpuiTheme`].
+    pub fn render_with_theme(self, theme: &GpuiTheme) -> AnyElement {
         let (bg, fg) = self.resolved_colors(theme);
         let padding_x = if self.framed { 7.0 } else { 4.0 };
 
@@ -132,7 +166,25 @@ impl CountBadge {
             );
         }
 
-        el.child(div().child(self.text)).into_any_element()
+        let el = el.child(div().child(self.text.clone()));
+        if let Some(tip) = self.tooltip {
+            let badge_id = SharedString::from(
+                self.id
+                    .unwrap_or_else(|| format!("count-badge-{}", self.text)),
+            );
+            el.id(badge_id)
+                .tooltip(tooltip_view(tip))
+                .into_any_element()
+        } else {
+            el.into_any_element()
+        }
+    }
+}
+
+impl RenderOnce for CountBadge {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.take().unwrap_or_else(|| theme_from_cx(cx));
+        self.render_with_theme(&theme)
     }
 }
 
@@ -150,5 +202,45 @@ mod tests {
 
         let flat = CountBadge::new("99").bg_color(theme.status.info_bg).flat();
         assert_eq!(flat.resolved_colors(&theme).0.a, 0.0);
+
+        let _with_tip = CountBadge::new("1,024")
+            .id("test-badge")
+            .tooltip("Total logs: 1,024")
+            .render(&theme);
+    }
+
+    #[gpui::test]
+    async fn badge_render_once_with_global_theme(cx: &mut gpui::TestAppContext) {
+        use crate::components::ui::h_flex;
+        use crate::theme::{theme_from_cx, GlobalGpuiTheme};
+        use gpui::{Context, Render};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        struct BadgeHost {
+            rendered: Arc<AtomicBool>,
+            expected_surface: Hsla,
+        }
+        impl Render for BadgeHost {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                assert_eq!(theme_from_cx(cx).surfaces.surface0, self.expected_surface);
+                self.rendered.store(true, Ordering::SeqCst);
+                h_flex().child(CountBadge::new("42").id("ro-badge").tooltip("42 events"))
+            }
+        }
+
+        let theme = core_theme_to_gpui(&presets::catppuccin_mocha());
+        let expected_surface = theme.surfaces.surface0;
+        let rendered = Arc::new(AtomicBool::new(false));
+        let rendered_flag = Arc::clone(&rendered);
+        cx.update(|cx| cx.set_global(GlobalGpuiTheme(theme)));
+        let (_view, cx) = cx.add_window_view(move |_window, _cx| BadgeHost {
+            rendered: rendered_flag,
+            expected_surface,
+        });
+        cx.run_until_parked();
+        assert!(rendered.load(Ordering::SeqCst));
     }
 }

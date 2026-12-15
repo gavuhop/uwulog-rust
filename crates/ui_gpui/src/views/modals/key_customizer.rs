@@ -4,7 +4,7 @@ use super::keymap::{
     format_context_path, format_keystroke_zed, humanize_action_name, KeymapModalState,
 };
 use crate::components::ui::{
-    AppButton, ButtonVariant, TextInput, TextInputPaintHandler, TextInputState,
+    AppButton, ButtonVariant, TextInput, TextInputEntity, TextInputPaintHandler, TextInputState,
 };
 use crate::theme::{ui_rem, GpuiTheme};
 use gpui::{
@@ -63,6 +63,7 @@ pub struct KeyCustomizerCallbacks {
     pub on_clear_keystroke: Option<CustomizerActionCallback>,
     pub on_focus_context: Option<CustomizerActionCallback>,
     pub on_context_paint: Option<TextInputPaintHandler>,
+    pub context_input_entity: Option<gpui::Entity<TextInputEntity>>,
     pub on_select_context: Option<CustomizerSelectContextCallback>,
     pub on_filter_conflict_shortcut: Option<CustomizerFilterShortcutCallback>,
     pub on_save: Option<CustomizerActionCallback>,
@@ -438,6 +439,12 @@ pub fn render_key_customizer_popup_interactive(
         card = card.child(banner);
     }
 
+    let ctx_input_rendered = if let Some(entity) = callbacks.context_input_entity {
+        entity.into_any_element()
+    } else {
+        ctx_input_el.render(context_input, context_focused && !is_rec, theme)
+    };
+
     // Context section
     let mut ctx_section = div()
         .w_full()
@@ -450,11 +457,7 @@ pub fn render_key_customizer_popup_interactive(
                 .text_color(theme.text.primary)
                 .child("Edit Context"),
         )
-        .child(div().w_full().flex().child(ctx_input_el.render(
-            context_input,
-            context_focused && !is_rec,
-            theme,
-        )))
+        .child(div().w_full().flex().child(ctx_input_rendered))
         .child(ctx_pills);
 
     if let Some(ref err) = syntax_err {

@@ -1,11 +1,15 @@
 //! Pure GPUI Launch / Configure Log Source modal (Stage 5).
 
 use crate::components::ui::card::render_titled_card;
-use crate::components::ui::{AppButton, ButtonVariant, ModalContainer, TextInput, TextInputState};
+use crate::components::ui::{
+    AppButton, ButtonVariant, ModalContainer, TextInput, TextInputEntity, TextInputEvent,
+    TextInputState,
+};
 use crate::theme::{ui_rem, GpuiTheme};
 use gpui::{
-    div, AnyElement, App, Bounds, InteractiveElement, IntoElement, ParentElement, Pixels, Styled,
-    Window,
+    div, AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
+    Styled, Window,
 };
 use std::rc::Rc;
 use uwu_core_keymap::{KeyAction, KeyContext, KeymapManager};
@@ -109,6 +113,28 @@ impl LaunchModalInputs {
     }
 }
 
+/// `Entity<TextInputEntity>` handles for all editable fields in the Launch modal.
+#[derive(Clone)]
+pub struct LaunchModalEntityInputs {
+    pub command: Entity<TextInputEntity>,
+    pub file_path: Entity<TextInputEntity>,
+    pub working_dir: Entity<TextInputEntity>,
+    pub capacity: Entity<TextInputEntity>,
+    pub display_limit: Entity<TextInputEntity>,
+}
+
+impl LaunchModalEntityInputs {
+    pub fn field(&self, field: LaunchModalField) -> &Entity<TextInputEntity> {
+        match field {
+            LaunchModalField::Command => &self.command,
+            LaunchModalField::FilePath => &self.file_path,
+            LaunchModalField::WorkingDir => &self.working_dir,
+            LaunchModalField::Capacity => &self.capacity,
+            LaunchModalField::DisplayLimit => &self.display_limit,
+        }
+    }
+}
+
 /// Callback invoked when the user switches source type tab (`Process` vs `File`).
 pub type LaunchSourceTypeCallback = Rc<dyn Fn(SourceType, &mut Window, &mut App) + 'static>;
 /// Callback invoked when the user focuses one of the editable text inputs.
@@ -129,6 +155,7 @@ pub struct LaunchModalCallbacks {
     pub on_adjust_capacity: Option<LaunchAdjustMetricCallback>,
     pub on_adjust_display_limit: Option<LaunchAdjustMetricCallback>,
     pub on_input_paint: Option<LaunchInputPaintCallback>,
+    pub input_entities: Option<LaunchModalEntityInputs>,
     pub on_apply: Option<LaunchActionCallback>,
     pub on_cancel: Option<LaunchActionCallback>,
 }
@@ -199,7 +226,11 @@ fn build_modal_text_input(
     theme: &GpuiTheme,
     on_focus: Option<&LaunchFocusFieldCallback>,
     on_paint: Option<&LaunchInputPaintCallback>,
+    entity: Option<&Entity<TextInputEntity>>,
 ) -> AnyElement {
+    if let Some(entity) = entity {
+        return entity.clone().into_any_element();
+    }
     let mut input = TextInput::new(id)
         .placeholder(placeholder)
         .bordered()
@@ -287,6 +318,10 @@ pub fn render_launch_modal_interactive(
                     theme,
                     callbacks.on_focus_field.as_ref(),
                     callbacks.on_input_paint.as_ref(),
+                    callbacks
+                        .input_entities
+                        .as_ref()
+                        .map(|e| e.field(LaunchModalField::Capacity)),
                 ))
                 .child(cap_plus.render(theme)),
         );
@@ -338,6 +373,10 @@ pub fn render_launch_modal_interactive(
                     theme,
                     callbacks.on_focus_field.as_ref(),
                     callbacks.on_input_paint.as_ref(),
+                    callbacks
+                        .input_entities
+                        .as_ref()
+                        .map(|e| e.field(LaunchModalField::DisplayLimit)),
                 ))
                 .child(limit_plus.render(theme)),
         );
@@ -416,17 +455,23 @@ pub fn render_launch_modal_interactive(
                     .text_color(theme.text.primary)
                     .child("Command string:"),
             )
-            .child(div().w_full().flex().child(build_modal_text_input(
-                "launch-command-input",
-                LaunchModalField::Command,
-                "e.g. go run main.go",
-                &inputs.command,
-                inputs.focused_field == LaunchModalField::Command,
-                None,
-                theme,
-                callbacks.on_focus_field.as_ref(),
-                callbacks.on_input_paint.as_ref(),
-            ))),
+            .child(
+                div().w_full().flex().child(build_modal_text_input(
+                    "launch-command-input",
+                    LaunchModalField::Command,
+                    "e.g. go run main.go",
+                    &inputs.command,
+                    inputs.focused_field == LaunchModalField::Command,
+                    None,
+                    theme,
+                    callbacks.on_focus_field.as_ref(),
+                    callbacks.on_input_paint.as_ref(),
+                    callbacks
+                        .input_entities
+                        .as_ref()
+                        .map(|e| e.field(LaunchModalField::Command)),
+                )),
+            ),
         SourceType::File => div()
             .w_full()
             .flex()
@@ -438,17 +483,23 @@ pub fn render_launch_modal_interactive(
                     .text_color(theme.text.primary)
                     .child("Log file path:"),
             )
-            .child(div().w_full().flex().child(build_modal_text_input(
-                "launch-file-path-input",
-                LaunchModalField::FilePath,
-                "e.g. /var/log/app.log",
-                &inputs.file_path,
-                inputs.focused_field == LaunchModalField::FilePath,
-                None,
-                theme,
-                callbacks.on_focus_field.as_ref(),
-                callbacks.on_input_paint.as_ref(),
-            ))),
+            .child(
+                div().w_full().flex().child(build_modal_text_input(
+                    "launch-file-path-input",
+                    LaunchModalField::FilePath,
+                    "e.g. /var/log/app.log",
+                    &inputs.file_path,
+                    inputs.focused_field == LaunchModalField::FilePath,
+                    None,
+                    theme,
+                    callbacks.on_focus_field.as_ref(),
+                    callbacks.on_input_paint.as_ref(),
+                    callbacks
+                        .input_entities
+                        .as_ref()
+                        .map(|e| e.field(LaunchModalField::FilePath)),
+                )),
+            ),
     };
 
     let workdir_field = div()
@@ -462,17 +513,23 @@ pub fn render_launch_modal_interactive(
                 .text_color(theme.text.primary)
                 .child("Working directory:"),
         )
-        .child(div().w_full().flex().child(build_modal_text_input(
-            "launch-workdir-input",
-            LaunchModalField::WorkingDir,
-            "e.g. /path/to/workspace",
-            &inputs.working_dir,
-            inputs.focused_field == LaunchModalField::WorkingDir,
-            None,
-            theme,
-            callbacks.on_focus_field.as_ref(),
-            callbacks.on_input_paint.as_ref(),
-        )));
+        .child(
+            div().w_full().flex().child(build_modal_text_input(
+                "launch-workdir-input",
+                LaunchModalField::WorkingDir,
+                "e.g. /path/to/workspace",
+                &inputs.working_dir,
+                inputs.focused_field == LaunchModalField::WorkingDir,
+                None,
+                theme,
+                callbacks.on_focus_field.as_ref(),
+                callbacks.on_input_paint.as_ref(),
+                callbacks
+                    .input_entities
+                    .as_ref()
+                    .map(|e| e.field(LaunchModalField::WorkingDir)),
+            )),
+        );
 
     let source_card = render_titled_card(
         theme,
@@ -588,6 +645,421 @@ pub fn render_launch_modal_interactive(
     }
 
     modal.render(theme, body.into_any_element(), Some(footer))
+}
+
+/// Events emitted by [`LaunchModal`].
+#[derive(Debug, Clone)]
+pub enum LaunchModalEvent {
+    Apply(SourceConfig),
+    Cancel,
+}
+
+/// Independent GPUI Entity for the Launch / Configure Log Source modal.
+pub struct LaunchModal {
+    draft: SourceConfig,
+    inputs: LaunchModalInputs,
+    input_entities: LaunchModalEntityInputs,
+    validation_error: Option<String>,
+    keymap: KeymapManager,
+    theme: GpuiTheme,
+    focus_handle: FocusHandle,
+}
+
+impl LaunchModal {
+    pub fn new(
+        initial_draft: SourceConfig,
+        keymap: KeymapManager,
+        theme: GpuiTheme,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let inputs = LaunchModalInputs::from_config(&initial_draft);
+        let input_entities = LaunchModalEntityInputs {
+            command: cx.new(|cx| {
+                let mut e = TextInputEntity::new("launch-command-input", theme.clone(), cx)
+                    .with_placeholder("e.g. go run main.go")
+                    .with_bordered(true)
+                    .with_monospace(true)
+                    .with_height(26.0);
+                e.set_text(inputs.command.text().to_string(), cx);
+                e
+            }),
+            file_path: cx.new(|cx| {
+                let mut e = TextInputEntity::new("launch-file-path-input", theme.clone(), cx)
+                    .with_placeholder("e.g. /var/log/app.log")
+                    .with_bordered(true)
+                    .with_monospace(true)
+                    .with_height(26.0);
+                e.set_text(inputs.file_path.text().to_string(), cx);
+                e
+            }),
+            working_dir: cx.new(|cx| {
+                let mut e = TextInputEntity::new("launch-workdir-input", theme.clone(), cx)
+                    .with_placeholder("e.g. /path/to/workspace")
+                    .with_bordered(true)
+                    .with_monospace(true)
+                    .with_height(26.0);
+                e.set_text(inputs.working_dir.text().to_string(), cx);
+                e
+            }),
+            capacity: cx.new(|cx| {
+                let mut e = TextInputEntity::new("launch-capacity-input", theme.clone(), cx)
+                    .with_placeholder("100000")
+                    .with_bordered(true)
+                    .with_monospace(true)
+                    .with_width(Some(110.0))
+                    .with_height(26.0);
+                e.set_text(inputs.capacity.text().to_string(), cx);
+                e
+            }),
+            display_limit: cx.new(|cx| {
+                let mut e = TextInputEntity::new("launch-display-limit-input", theme.clone(), cx)
+                    .with_placeholder("50000")
+                    .with_bordered(true)
+                    .with_monospace(true)
+                    .with_width(Some(110.0))
+                    .with_height(26.0);
+                e.set_text(inputs.display_limit.text().to_string(), cx);
+                e
+            }),
+        };
+
+        for field in [
+            LaunchModalField::Command,
+            LaunchModalField::FilePath,
+            LaunchModalField::WorkingDir,
+            LaunchModalField::Capacity,
+            LaunchModalField::DisplayLimit,
+        ] {
+            let entity = input_entities.field(field).clone();
+            cx.subscribe(&entity, move |this, _entity, event, cx| match event {
+                TextInputEvent::Changed(text) => {
+                    this.inputs.field_mut(field).set_text(text.clone());
+                    match field {
+                        LaunchModalField::Command => this.draft.command_str = text.clone(),
+                        LaunchModalField::FilePath => this.draft.file_path = text.clone(),
+                        LaunchModalField::WorkingDir => this.draft.working_dir = text.clone(),
+                        LaunchModalField::Capacity => {
+                            this.draft.capacity = text.trim().parse::<usize>().unwrap_or(0);
+                        }
+                        LaunchModalField::DisplayLimit => {
+                            this.draft.display_limit = text.trim().parse::<usize>().unwrap_or(0);
+                        }
+                    }
+                    this.validation_error = validate_launch_draft(&this.draft).err();
+                    cx.notify();
+                }
+                TextInputEvent::Focused => {
+                    this.inputs.focused_field = field;
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+
+        Self {
+            draft: initial_draft,
+            inputs,
+            input_entities,
+            validation_error: None,
+            keymap,
+            theme,
+            focus_handle: cx.focus_handle(),
+        }
+    }
+
+    pub fn draft(&self) -> &SourceConfig {
+        &self.draft
+    }
+
+    pub fn inputs(&self) -> &LaunchModalInputs {
+        &self.inputs
+    }
+
+    pub fn validation_error(&self) -> Option<&str> {
+        self.validation_error.as_deref()
+    }
+
+    pub fn set_draft(&mut self, draft: SourceConfig, cx: &mut Context<Self>) {
+        self.inputs = LaunchModalInputs::from_config(&draft);
+        for field in [
+            LaunchModalField::Command,
+            LaunchModalField::FilePath,
+            LaunchModalField::WorkingDir,
+            LaunchModalField::Capacity,
+            LaunchModalField::DisplayLimit,
+        ] {
+            let text = self.inputs.field(field).text().to_string();
+            self.input_entities
+                .field(field)
+                .update(cx, |input, cx| input.set_text(text, cx));
+        }
+        self.draft = draft;
+        self.validation_error = validate_launch_draft(&self.draft).err();
+        cx.notify();
+    }
+
+    pub fn active_input_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input_entities
+            .field(self.inputs.focused_field)
+            .read(cx)
+            .focus_handle(cx)
+    }
+
+    pub fn is_focus_handle(&self, handle: &FocusHandle, cx: &App) -> bool {
+        self.focus_handle == *handle
+            || [
+                &self.input_entities.command,
+                &self.input_entities.file_path,
+                &self.input_entities.working_dir,
+                &self.input_entities.capacity,
+                &self.input_entities.display_limit,
+            ]
+            .into_iter()
+            .any(|e| e.read(cx).focus_handle(cx) == *handle)
+    }
+
+    pub fn update_theme(&mut self, theme: GpuiTheme, cx: &mut Context<Self>) {
+        self.theme = theme.clone();
+        for field in [
+            LaunchModalField::Command,
+            LaunchModalField::FilePath,
+            LaunchModalField::WorkingDir,
+            LaunchModalField::Capacity,
+            LaunchModalField::DisplayLimit,
+        ] {
+            let t = theme.clone();
+            self.input_entities
+                .field(field)
+                .update(cx, |input, cx| input.set_theme(t, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn update_keymap(&mut self, keymap: KeymapManager, cx: &mut Context<Self>) {
+        self.keymap = keymap;
+        cx.notify();
+    }
+
+    pub fn try_apply(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Err(err) = validate_launch_draft(&self.draft) {
+            self.validation_error = Some(err);
+            cx.notify();
+            return false;
+        }
+        cx.emit(LaunchModalEvent::Apply(self.draft.clone()));
+        true
+    }
+
+    fn adjust_capacity(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let next = if delta >= 0 {
+            self.draft.capacity.saturating_add(delta as usize)
+        } else {
+            self.draft.capacity.saturating_sub(delta.unsigned_abs())
+        }
+        .clamp(MIN_CAPACITY, MAX_CAPACITY);
+        self.draft.capacity = next;
+        self.inputs.capacity.set_text(next.to_string());
+        self.input_entities
+            .capacity
+            .update(cx, |input, cx| input.set_text(next.to_string(), cx));
+        self.validation_error = validate_launch_draft(&self.draft).err();
+        cx.notify();
+    }
+
+    fn adjust_display_limit(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let next = if delta >= 0 {
+            self.draft.display_limit.saturating_add(delta as usize)
+        } else {
+            self.draft
+                .display_limit
+                .saturating_sub(delta.unsigned_abs())
+        }
+        .clamp(MIN_DISPLAY_LIMIT, MAX_DISPLAY_LIMIT);
+        self.draft.display_limit = next;
+        self.inputs.display_limit.set_text(next.to_string());
+        self.input_entities
+            .display_limit
+            .update(cx, |input, cx| input.set_text(next.to_string(), cx));
+        self.validation_error = validate_launch_draft(&self.draft).err();
+        cx.notify();
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "tab"
+            && !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.platform
+        {
+            let order = LaunchModalField::ordered_for(self.draft.source_type);
+            let cur_idx = order
+                .iter()
+                .position(|f| *f == self.inputs.focused_field)
+                .unwrap_or(0);
+            let next_idx = if event.keystroke.modifiers.shift {
+                if cur_idx == 0 {
+                    order.len() - 1
+                } else {
+                    cur_idx - 1
+                }
+            } else {
+                (cur_idx + 1) % order.len()
+            };
+            self.inputs.focused_field = order[next_idx];
+            let next_focus = self.active_input_focus_handle(cx);
+            window.focus(&next_focus, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if let Some(action) = self
+            .keymap
+            .resolve_gpui_keystroke(&event.keystroke, &KeyContext::Modal)
+        {
+            match action {
+                KeyAction::Dismiss => {
+                    cx.stop_propagation();
+                    cx.emit(LaunchModalEvent::Cancel);
+                }
+                KeyAction::ConfirmSelection => {
+                    cx.stop_propagation();
+                    self.try_apply(cx);
+                }
+                KeyAction::Quit
+                | KeyAction::ZoomIn
+                | KeyAction::ZoomOut
+                | KeyAction::ResetZoom
+                | KeyAction::OpenKeymapModal
+                | KeyAction::ToggleProjectPicker
+                | KeyAction::PreviousSession
+                | KeyAction::NextSession
+                | KeyAction::ToggleRemoteServers
+                | KeyAction::OpenLaunchModal
+                | KeyAction::OpenColumnsModal
+                | KeyAction::RestartSource
+                | KeyAction::ToggleLatch
+                | KeyAction::ToggleStreamView
+                | KeyAction::SelectMainView
+                | KeyAction::SelectRawView
+                | KeyAction::ViewRawContext
+                | KeyAction::FocusFilter
+                | KeyAction::ToggleSearchHistory
+                | KeyAction::CommitSearch
+                | KeyAction::ClearSearch
+                | KeyAction::SelectNext
+                | KeyAction::SelectPrev
+                | KeyAction::Back
+                | KeyAction::TabComplete
+                | KeyAction::ScrollLeft
+                | KeyAction::ScrollRight
+                | KeyAction::ScrollToLeft
+                | KeyAction::PageUp
+                | KeyAction::PageDown
+                | KeyAction::ScrollToTop
+                | KeyAction::ScrollToBottom
+                | KeyAction::CopySelection
+                | KeyAction::Unbind => {}
+            }
+        }
+    }
+}
+
+impl EventEmitter<LaunchModalEvent> for LaunchModal {}
+
+impl Focusable for LaunchModal {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for LaunchModal {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.inputs.command.text() != self.draft.command_str {
+            self.inputs.command.set_text(self.draft.command_str.clone());
+        }
+        if self.inputs.file_path.text() != self.draft.file_path {
+            self.inputs.file_path.set_text(self.draft.file_path.clone());
+        }
+        if self.inputs.working_dir.text() != self.draft.working_dir {
+            self.inputs
+                .working_dir
+                .set_text(self.draft.working_dir.clone());
+        }
+
+        let vp = window.viewport_size();
+        let viewport_size = Some((f32::from(vp.width), f32::from(vp.height)));
+        let weak_src = cx.entity().downgrade();
+        let weak_focus = cx.entity().downgrade();
+        let weak_cap = cx.entity().downgrade();
+        let weak_limit = cx.entity().downgrade();
+        let weak_apply = cx.entity().downgrade();
+        let weak_cancel = cx.entity().downgrade();
+
+        let modal = render_launch_modal_interactive(
+            &self.draft,
+            &self.inputs,
+            self.validation_error.as_deref(),
+            &self.keymap,
+            viewport_size,
+            &self.theme,
+            LaunchModalCallbacks {
+                on_select_source_type: Some(Rc::new(move |src_type, window, cx| {
+                    let _ = weak_src.update(cx, |this, cx| {
+                        this.draft.source_type = src_type;
+                        this.inputs.focused_field = match src_type {
+                            SourceType::Process => LaunchModalField::Command,
+                            SourceType::File => LaunchModalField::FilePath,
+                        };
+                        this.validation_error = validate_launch_draft(&this.draft).err();
+                        let target = this.active_input_focus_handle(cx);
+                        window.focus(&target, cx);
+                        cx.notify();
+                    });
+                })),
+                on_focus_field: Some(Rc::new(move |field, _window, cx| {
+                    let _ = weak_focus.update(cx, |this, cx| {
+                        this.inputs.focused_field = field;
+                        cx.notify();
+                    });
+                })),
+                on_adjust_capacity: Some(Rc::new(move |delta, _window, cx| {
+                    let _ = weak_cap.update(cx, |this, cx| {
+                        this.adjust_capacity(delta, cx);
+                    });
+                })),
+                on_adjust_display_limit: Some(Rc::new(move |delta, _window, cx| {
+                    let _ = weak_limit.update(cx, |this, cx| {
+                        this.adjust_display_limit(delta, cx);
+                    });
+                })),
+                on_input_paint: None,
+                input_entities: Some(self.input_entities.clone()),
+                on_apply: Some(Rc::new(move |_window, cx| {
+                    let _ = weak_apply.update(cx, |this, cx| {
+                        this.try_apply(cx);
+                    });
+                })),
+                on_cancel: Some(Rc::new(move |_window, cx| {
+                    let _ = weak_cancel.update(cx, |_this, cx| {
+                        cx.emit(LaunchModalEvent::Cancel);
+                    });
+                })),
+            },
+        );
+
+        div()
+            .absolute()
+            .inset_0()
+            .track_focus(&self.focus_handle)
+            .key_context("Modal")
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .child(modal)
+    }
 }
 
 #[cfg(test)]

@@ -1,12 +1,15 @@
 //! Pure GPUI DevContainer & Source Switcher header popup (Stage 4).
 
-use crate::components::ui::{AppButton, ButtonVariant, IconButton, PopoverContainer};
+use crate::components::ui::{
+    track_element_bounds, AppButton, ButtonVariant, IconButton, PopoverContainer,
+};
 use crate::theme::{ui_rem, GpuiTheme};
 use crate::views::TITLEBAR_HEIGHT;
 use gpui::{
-    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, Bounds, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
 };
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use uwu_core_workspace::{
@@ -151,6 +154,17 @@ pub fn render_docker_source_switcher_pill_interactive(
     theme: &GpuiTheme,
     on_action: Option<SwitcherActionCallback>,
 ) -> Option<AnyElement> {
+    render_docker_source_switcher_pill_with_bounds(session, is_open, theme, on_action, None)
+}
+
+/// Renders the interactive Docker Source Switcher pill button with optional bounds tracking.
+pub(crate) fn render_docker_source_switcher_pill_with_bounds(
+    session: &GuiSession,
+    is_open: bool,
+    theme: &GpuiTheme,
+    on_action: Option<SwitcherActionCallback>,
+    bounds_cell: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+) -> Option<AnyElement> {
     let WorkspaceLocation::Remote(RemoteConnectionOptions::Docker(ref docker_opts)) =
         session.session.location
     else {
@@ -185,14 +199,15 @@ pub fn render_docker_source_switcher_pill_interactive(
         });
     }
 
-    Some(
+    Some(track_element_bounds(
         div()
             .max_w(px(110.0))
             .overflow_hidden()
             .whitespace_nowrap()
             .child(btn.render(theme))
             .into_any_element(),
-    )
+        bounds_cell,
+    ))
 }
 
 fn build_container_log_workspace(
@@ -306,6 +321,30 @@ pub fn render_source_switcher_popup_interactive(
     session: &GuiSession,
     active_containers: &[ActiveContainerSessionInfo],
     scan_state: &SwitcherContainersState,
+    viewport_size: Option<(f32, f32)>,
+    theme: &GpuiTheme,
+    on_action: Option<SwitcherActionCallback>,
+    on_dismiss: Option<SwitcherDismissCallback>,
+) -> AnyElement {
+    render_source_switcher_popup_with_bounds(
+        session,
+        active_containers,
+        scan_state,
+        None,
+        viewport_size,
+        theme,
+        on_action,
+        on_dismiss,
+    )
+}
+
+/// Renders the interactive Source Switcher popup anchored to `anchor_bounds` when available.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_source_switcher_popup_with_bounds(
+    session: &GuiSession,
+    active_containers: &[ActiveContainerSessionInfo],
+    scan_state: &SwitcherContainersState,
+    anchor_bounds: Option<Bounds<Pixels>>,
     viewport_size: Option<(f32, f32)>,
     theme: &GpuiTheme,
     on_action: Option<SwitcherActionCallback>,
@@ -589,6 +628,7 @@ pub fn render_source_switcher_popup_interactive(
 
     let mut popover =
         PopoverContainer::new("docker-source-switcher-popup", 140.0, TITLEBAR_HEIGHT + 4.0)
+            .anchor_bounds(anchor_bounds)
             .width(popup_width)
             .max_height(popup_max_height)
             .backdrop_top(TITLEBAR_HEIGHT);

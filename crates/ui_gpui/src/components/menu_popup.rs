@@ -4,9 +4,10 @@ use crate::components::ui::PopoverContainer;
 use crate::theme::{GpuiTheme, StyledTypography};
 use crate::views::TITLEBAR_HEIGHT;
 use gpui::{
-    div, px, transparent_black, AnyElement, App, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, px, transparent_black, AnyElement, App, Bounds, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
 };
+use std::cell::Cell;
 use std::rc::Rc;
 use uwu_icons::{gpui_svg, IconName};
 use uwu_ui_core::actions::AppAction;
@@ -37,6 +38,8 @@ pub struct MainMenuCallbacks {
     pub on_theme_hover: Option<ThemeHoverPreviewCallback>,
     pub on_theme_commit: Option<ThemeCommitCallback>,
     pub on_dismiss: Option<MenuDismissCallback>,
+    pub anchor_bounds: Option<Bounds<Pixels>>,
+    pub theme_item_bounds: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
 }
 
 /// Single action entry rendered inside the Main Menu popup.
@@ -273,6 +276,23 @@ pub fn render_main_menu_popup_interactive(
                     .text_color(theme.text.muted)
                     .flex_shrink_0(),
             );
+            if let Some(ref bounds_cell) = callbacks.theme_item_bounds {
+                let cell = Rc::clone(bounds_cell);
+                row = row.child(
+                    canvas(
+                        move |bounds, _window, cx| {
+                            if cell.replace(Some(bounds)).is_none() {
+                                cx.defer(|cx| {
+                                    cx.refresh_windows();
+                                });
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+            }
             if let Some(ref toggle_cb) = callbacks.on_theme_submenu_toggle {
                 let cb_click = Rc::clone(toggle_cb);
                 let cb_hover = Rc::clone(toggle_cb);
@@ -312,6 +332,7 @@ pub fn render_main_menu_popup_interactive(
 
     let menu_est_h = (running_y + 18.0).min(380.0);
     let mut main_popover = PopoverContainer::new("main-menu-popup", 10.0, TITLEBAR_HEIGHT + 4.0)
+        .anchor_bounds(callbacks.anchor_bounds)
         .width(MAIN_MENU_WIDTH)
         .max_height(menu_est_h)
         .backdrop_top(TITLEBAR_HEIGHT);
@@ -400,16 +421,29 @@ pub fn render_main_menu_popup_interactive(
         sub_list = sub_list.child(row);
     }
 
-    let submenu_y = TITLEBAR_HEIGHT + 4.0 + theme_row_y_offset;
+    let (sub_x, sub_y) = if let Some(b) = callbacks
+        .theme_item_bounds
+        .as_ref()
+        .and_then(|cell| cell.get())
+    {
+        (f32::from(b.right()) + 4.0, f32::from(b.top()) - 6.0)
+    } else {
+        let main_x = callbacks
+            .anchor_bounds
+            .map(|b| f32::from(b.left()))
+            .unwrap_or(10.0);
+        let main_y = callbacks
+            .anchor_bounds
+            .map(|b| f32::from(b.bottom()) + 4.0)
+            .unwrap_or(TITLEBAR_HEIGHT + 4.0);
+        (main_x + MAIN_MENU_WIDTH + 4.0, main_y + theme_row_y_offset)
+    };
     let submenu_est_h = (themes.len() as f32 * (SUBMENU_ITEM_HEIGHT + 2.0) + 18.0).min(360.0);
-    let mut sub_popover = PopoverContainer::new(
-        "main-menu-theme-submenu",
-        10.0 + MAIN_MENU_WIDTH + 4.0,
-        submenu_y,
-    )
-    .width(THEME_SUBMENU_WIDTH)
-    .max_height(submenu_est_h)
-    .backdrop_top(TITLEBAR_HEIGHT);
+    let mut sub_popover = PopoverContainer::new("main-menu-theme-submenu", sub_x, sub_y)
+        .width(THEME_SUBMENU_WIDTH)
+        .max_height(submenu_est_h)
+        .backdrop_top(TITLEBAR_HEIGHT)
+        .defer_priority(2);
     if let Some((vw, vh)) = viewport_size {
         sub_popover = sub_popover.viewport_size(vw, vh);
     }

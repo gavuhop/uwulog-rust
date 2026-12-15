@@ -1,14 +1,15 @@
 //! Pure GPUI Header Search Bar combining DSL-highlighted `TextInput`, Clear button & History trigger.
 
 use crate::components::ui::{
-    ButtonVariant, IconButton, TextInput, TextInputPaintHandler, TextInputState,
+    ButtonVariant, IconButton, TextInput, TextInputEntity, TextInputPaintHandler, TextInputState,
 };
 use crate::theme::GpuiTheme;
 use gpui::{
-    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
-    Window,
+    div, px, AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Styled, Window,
 };
 use std::rc::Rc;
+use uwu_core_keymap::KeyContext;
 use uwu_icons::IconName;
 use uwu_ui_core::actions::AppAction;
 use uwu_ui_core::session::GuiSession;
@@ -38,10 +39,10 @@ pub fn render_search_bar_interactive(
     theme: &GpuiTheme,
     on_action: Option<SearchBarActionCallback>,
 ) -> AnyElement {
-    render_search_bar_with_paint(session, input, focused, theme, on_action, None)
+    render_search_bar_with_paint(session, input, focused, theme, on_action, None, None)
 }
 
-/// Renders the interactive header search bar with an optional paint-phase hook for IME registration.
+/// Renders the interactive header search bar with an optional paint-phase hook or `Entity<TextInputEntity>`.
 pub(crate) fn render_search_bar_with_paint(
     session: &GuiSession,
     input: &TextInputState,
@@ -49,25 +50,40 @@ pub(crate) fn render_search_bar_with_paint(
     theme: &GpuiTheme,
     on_action: Option<SearchBarActionCallback>,
     on_input_paint: Option<TextInputPaintHandler>,
+    input_entity: Option<Entity<TextInputEntity>>,
 ) -> AnyElement {
-    let mut text_input = TextInput::new("header-search-input")
-        .leading_icon(IconName::MagnifyingGlass)
-        .placeholder(SEARCH_BAR_PLACEHOLDER)
-        .bordered()
-        .dsl_highlighted(true);
+    let input_el = if let Some(entity) = input_entity {
+        entity.into_any_element()
+    } else {
+        let mut text_input = TextInput::new("header-search-input")
+            .leading_icon(IconName::MagnifyingGlass)
+            .placeholder(SEARCH_BAR_PLACEHOLDER)
+            .bordered()
+            .dsl_highlighted(true);
 
-    if let Some(ref cb) = on_action {
-        let cb = Rc::clone(cb);
-        text_input = text_input.on_click(move |_, window, cx| {
-            cb(AppAction::FocusSearch, window, cx);
-        });
-    }
-    if let Some(paint_hook) = on_input_paint {
-        text_input = text_input.on_paint(paint_hook);
-    }
+        if let Some(ref cb) = on_action {
+            let cb = Rc::clone(cb);
+            text_input = text_input.on_click(move |_, window, cx| {
+                cb(AppAction::FocusSearch, window, cx);
+            });
+        }
+        if let Some(paint_hook) = on_input_paint {
+            text_input = text_input.on_paint(paint_hook);
+        }
+        text_input.render(input, focused, theme)
+    };
+
+    let autocomplete_open = session.view.search.autocomplete.is_open
+        && !session.view.search.autocomplete.suggestions.is_empty();
+    let search_key_context = if autocomplete_open {
+        KeyContext::Autocomplete
+    } else {
+        KeyContext::SearchInput
+    };
 
     let mut row = div()
         .id("header-search-bar")
+        .key_context(search_key_context.gpui_context_name())
         .flex_1()
         .min_w_0()
         .flex()
@@ -76,13 +92,14 @@ pub(crate) fn render_search_bar_with_paint(
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .child(text_input.render(input, focused, theme));
+        .child(input_el);
 
     let has_query = !input.text().is_empty() || !session.view.search.query.is_empty();
     if has_query {
         let mut clear_btn = IconButton::new("header-search-clear-btn", IconName::Close)
             .size(22.0)
-            .variant(ButtonVariant::Ghost);
+            .variant(ButtonVariant::Ghost)
+            .tooltip("Clear Search Query");
         if let Some(ref cb) = on_action {
             let cb = Rc::clone(cb);
             clear_btn = clear_btn.on_click(move |_, window, cx| {
@@ -102,7 +119,8 @@ pub(crate) fn render_search_bar_with_paint(
     let mut history_btn = IconButton::new("header-search-history-btn", IconName::History)
         .size(22.0)
         .variant(ButtonVariant::Ghost)
-        .selected(session.view.search.history.is_open);
+        .selected(session.view.search.history.is_open)
+        .tooltip("Search History (Ctrl+H)");
     if let Some(ref cb) = on_action {
         let cb = Rc::clone(cb);
         history_btn = history_btn.on_click(move |_, window, cx| {
