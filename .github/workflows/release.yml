@@ -61,10 +61,12 @@ jobs:
             deb_arch: amd64
             target: x86_64-unknown-linux-gnu
             runner: ubuntu-22.04
+            agent_target: x86_64-unknown-linux-musl
           - arch: aarch64
             deb_arch: arm64
             target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
+            agent_target: aarch64-unknown-linux-musl
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -77,11 +79,12 @@ jobs:
       - name: Install Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }},${{ matrix.agent_target }}
 
       - name: Build Release Binaries
         run: |
-          cargo build --release --target ${{ matrix.target }} --bin uwu-gui --bin uwu-agent --bin uwulog
+          cargo build --release --target ${{ matrix.target }} --bin uwu-gui --bin uwulog
+          cargo build --release --target ${{ matrix.agent_target }} --bin uwu-agent
 
       - name: Package Linux (${{ matrix.arch }})
         run: |

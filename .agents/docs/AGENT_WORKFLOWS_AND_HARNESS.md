@@ -1,4 +1,4 @@
-# Sổ tay Agent Harness, AST Token-Optimizer, MCP & Workflows (`AGENT_WORKFLOWS_AND_HARNESS.md`)
+# Sổ tay Agent Harness, AST Token-Optimizer, Hooks & Workflows (`AGENT_WORKFLOWS_AND_HARNESS.md`)
 
 Tài liệu hướng dẫn vận hành trọn bộ hệ sinh thái AI Agent bên trong [`.agents/`](..) của `uwulog-rust`.
 
@@ -9,18 +9,13 @@ Tài liệu hướng dẫn vận hành trọn bộ hệ sinh thái AI Agent bên
 ```text
 .agents/
 ├── docs/                                # Knowledge Base & Architecture Docs (INDEX.md, 5-Tier DAG, Flows, Arrow, GUI, Protocol, Harness)
-├── hooks.json                           # Lifecycle hooks: SessionStart, PreToolUse
-├── plugins/
-│   └── uwu-dev-kit/
-│       ├── plugin.json                  # Workspace plugin manifest
-│       ├── mcp_config.json              # Tự động khởi chạy uwu-dev-mcp
-│       └── uwu_mcp_server.py            # Local MCP Server (8 tools over stdio JSON-RPC 2.0)
+├── hooks.json                           # Lifecycle hooks: SessionStart, PreToolUse, Stop
 ├── rules/
 │   └── GEMINI.md                        # Rulebook duy nhất tự nạp vào mọi prompt (không rải file ra root/crates)
 ├── scripts/
 │   ├── ast_index.py                     # Bộ trích xuất Tree / AST Skeleton / Symbol / Hotspots / Fields / Keymap / Affected
 │   ├── verify_arch_and_conv.py          # Kiểm chứng 5-Tier DAG, Expr/Icon parity, SSOT & Diff-Aware Conventions
-│   ├── test_harness.py                  # Bộ unittest stdlib tự kiểm chứng hooks, AST, verify & MCP (< 1s)
+│   ├── test_harness.py                  # Bộ unittest stdlib tự kiểm chứng hooks, AST & verify (< 1s)
 │   ├── harness.sh                       # CLI Harness thống nhất (Linux/macOS/WSL/Git Bash)
 │   └── hooks/
 │       ├── session_start.py             # Bơm git branch & dirty count khi bắt đầu phiên (cross-platform)
@@ -74,17 +69,16 @@ Thay vì đọc toàn bộ các file `.rs` lớn (tốn hàng nghìn token), Age
 
 ---
 
-## 4. MCP Server (`uwu-dev-mcp`) & Lifecycle Hooks
+## 4. Lifecycle Hooks, Targeted Testing & Self-Test
 
-- **MCP Tools** ([uwu_mcp_server.py](../plugins/uwu-dev-kit/uwu_mcp_server.py)): `uwu_tree_map`, `uwu_ast_skeleton`, `uwu_find_symbol`, `uwu_ast_hotspots`, `uwu_inspect_dag_and_conv`, `uwu_standard_fields_info`, `uwu_keymap_lookup`, `uwu_run_harness`.
 - **Hooks** ([hooks.json](../hooks.json)):
-  - `uwu-session-context` (`SessionStart`, `enabled: true`): `session_start.py` (Python thuần cross-platform) báo nhánh Git, số file thay đổi và nhắc dùng Harness/MCP.
-  - `uwu-command-guard` (`PreToolUse` on `run_command`, `enabled: true`): Chặn `git reset --hard`, `git clean -fd`, `git push --force`, `rm -rf` vào thư mục gốc/quan trọng, và `cargo publish`.
-  - `uwu-write-guard` (`PreToolUse` on `write_file` & `edit_file`, `enabled: true`): Chặn ghi file plan (`plan.md`, `implementation_plan.md`, `*_plan.md`) vào trong git repo.
+  - `uwu-session-context` (`SessionStart`, `enabled: true`): `session_start.py` (Python thuần cross-platform) báo nhánh Git, số file thay đổi và nhắc dùng Harness.
+  - `uwu-command-guard` (`PreToolUse` on `run_command`, `enabled: true`): Chặn `git reset --hard`, `git clean -fd`, `git push --force`, `rm -rf` vào thư mục gốc/quan trọng, `cargo publish`.
+  - `uwu-write-guard` (`PreToolUse` on `write_file`, `enabled: true`): Chặn ghi file plan (`plan.md`, `implementation_plan.md`, `*_plan.md`) vào trong git repo; đảm bảo plan chỉ lưu ở Artifact Plan.
   - `uwu-stop-arch-gate` (`Stop`, `enabled: true`): Khi có thay đổi ở `crates/**/*.rs`, `Cargo.toml`, hoặc `assets/icons/*.svg`, tự chạy `verify_arch_and_conv.py` trước khi dừng turn; nếu lỗi DAG/parity/convention thì yêu cầu agent tự sửa trước khi kết thúc.
 - **Targeted Testing & Self-Test**:
   - `./.agents/scripts/harness.sh affected [--downstream] [--json]` và `test-changed [--downstream]`: Tự suy ra các crate bị chạm từ `git status` để chạy test mục tiêu.
-  - `./.agents/scripts/harness.sh self-test`: Chạy bộ `unittest` (`test_harness.py`) kiểm chứng toàn bộ hooks, `ast_index.py`, `verify_arch_and_conv.py` và `uwu_mcp_server.py`.
+  - `./.agents/scripts/harness.sh self-test`: Chạy bộ `unittest` (`test_harness.py`) kiểm chứng toàn bộ hooks, `ast_index.py` và `verify_arch_and_conv.py`.
 
 ---
 

@@ -28,7 +28,7 @@ description: >-
 **Never ask the developer questions that can be answered by inspecting the codebase.**
 
 Before asking your first question:
-1. Run `./.agents/scripts/harness.sh tree` (or MCP `uwu_tree_map`) to locate affected crates and verify 5-Tier DAG boundaries.
+1. Run `./.agents/scripts/harness.sh tree` to locate affected crates and verify 5-Tier DAG boundaries.
 2. Run `ast-skeleton` / `ast-symbol` / `fields` / `keymap` on relevant modules and read targeted line ranges.
 3. Map out what already exists (reusable components, `AppAction`/`AppEvent`, `StandardField`, `Expr` variants, theme tokens, existing patterns) so every question is grounded in real code.
 
