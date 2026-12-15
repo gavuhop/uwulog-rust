@@ -6,8 +6,8 @@
 use crate::components::ui::{AppButton, ButtonVariant, IconButton};
 use crate::theme::{ui_rem, GpuiTheme};
 use gpui::{
-    div, px, AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Window,
+    div, px, AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    Window,
 };
 use std::rc::Rc;
 use uwu_icons::{gpui_svg, IconName};
@@ -257,13 +257,12 @@ pub fn render_toast_stack_interactive(
                     .child(
                         div()
                             .text_size(ui_rem(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text.primary)
                             .child(item.title.clone()),
                     )
                     .child(
                         div()
-                            .text_size(ui_rem(11.0))
+                            .text_size(ui_rem(12.0))
                             .text_color(theme.text.muted)
                             .child(item.subtitle.clone()),
                     ),

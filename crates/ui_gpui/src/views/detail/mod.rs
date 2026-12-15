@@ -4,14 +4,14 @@ pub mod fields;
 pub mod text_box;
 
 use crate::components::ui::card::render_titled_card;
-use crate::components::ui::{AppButton, ButtonVariant, TabButton};
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::components::ui::{AppButton, ButtonVariant, IconButton, TabButton};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use fields::{
     render_kv_field_interactive, render_meta_field_interactive, FieldContextMenuOpenCallback,
 };
 use gpui::{
-    div, px, AnyElement, App, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, Window,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -170,10 +170,8 @@ pub fn render_detail_interactive(
         header_actions = header_actions.child(ctx_btn.render(theme));
     }
 
-    let mut close_btn = AppButton::new("detail-close-btn")
-        .label("Close")
-        .icon(IconName::Close)
-        .small()
+    let mut close_btn = IconButton::new("detail-close-btn", IconName::Close)
+        .size(22.0)
         .variant(ButtonVariant::Ghost);
     if let Some(ref cb) = callbacks.on_action {
         let cb = Rc::clone(cb);
@@ -195,8 +193,7 @@ pub fn render_detail_interactive(
         .gap(px(6.0))
         .child(
             div()
-                .text_size(ui_rem(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_ui()
                 .text_color(theme.text.accent)
                 .whitespace_nowrap()
                 .child("Log Inspector"),
@@ -292,7 +289,7 @@ pub fn render_detail_interactive(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(ui_rem(11.5))
+                        .text_size(ui_rem(12.0))
                         .text_color(theme.status.warning)
                         .child(banner_msg),
                 ),
@@ -302,7 +299,7 @@ pub fn render_detail_interactive(
     // 4. Parsed Fields Card
     let custom_fields = extract_parsed_fields(event);
     if !custom_fields.is_empty() {
-        let mut fields_col = div().w_full().flex().flex_col().gap(px(4.0));
+        let mut fields_col = div().w_full().flex().flex_col().gap(px(2.0));
         for (key, val) in custom_fields {
             let is_null = val.is_null();
             let val_str = match val {

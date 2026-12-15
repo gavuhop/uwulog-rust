@@ -1,6 +1,6 @@
 //! Pure GPUI pill badge component (`CountBadge`).
 
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{div, px, transparent_black, AnyElement, Hsla, IntoElement, ParentElement, Styled};
 use uwu_icons::{gpui_svg, IconName};
 
@@ -77,7 +77,8 @@ impl CountBadge {
             .gap(ui_rem(4.0))
             .bg(bg)
             .text_color(fg)
-            .text_size(ui_rem(11.0));
+            .text_ui_sm()
+            .ui_label_line_height();
 
         if self.framed {
             el = el.border_1().border_color(theme.surfaces.surface1);

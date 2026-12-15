@@ -11,7 +11,7 @@ use crate::components::ui::{
 };
 use crate::theme::{ui_rem, GpuiTheme};
 use gpui::{
-    div, px, AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    div, px, AnyElement, App, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Task, Window,
 };
 use std::rc::Rc;
@@ -373,14 +373,13 @@ pub fn render_ssh_picker_subview_interactive(
                         .child(
                             div()
                                 .text_size(ui_rem(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.status.warning)
                                 .child("Host Authenticity Verification"),
                         ),
                 )
                 .child(
                     div()
-                        .text_size(ui_rem(11.5))
+                        .text_size(ui_rem(12.0))
                         .text_color(theme.text.primary)
                         .child(prompt_message.clone()),
                 );
@@ -446,7 +445,7 @@ pub fn render_ssh_picker_subview_interactive(
             )
             .child(
                 div()
-                    .text_size(ui_rem(11.0))
+                    .text_size(ui_rem(12.0))
                     .text_color(theme.text.muted)
                     .child("Press Enter to submit response ('yes' to accept, 'no' to abort)."),
             )
@@ -513,8 +512,7 @@ pub fn render_ssh_picker_subview_interactive(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(ui_rem(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(ui_rem(14.0))
                         .text_color(theme.text.primary)
                         .child(prompt_message.clone()),
                 )
@@ -566,7 +564,7 @@ pub fn render_ssh_picker_subview_interactive(
                 )
                 .child(
                     div()
-                        .text_size(ui_rem(11.0))
+                        .text_size(ui_rem(12.0))
                         .text_color(theme.text.muted)
                         .child("Press Enter to connect, Escape to cancel."),
                 )
@@ -619,14 +617,13 @@ pub fn render_ssh_picker_subview_interactive(
                         .gap(ui_rem(8.0))
                         .child(
                             div()
-                                .text_size(ui_rem(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(ui_rem(14.0))
                                 .text_color(theme.text.primary)
                                 .child(format!("{status_message}…")),
                         )
                         .child(
                             div()
-                                .text_size(ui_rem(11.0))
+                                .text_size(ui_rem(12.0))
                                 .text_color(theme.text.muted)
                                 .child(
                                     "Establishing secure SSH connection and multiplexing channel.",

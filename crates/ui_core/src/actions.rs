@@ -11,6 +11,7 @@ pub enum AppAction {
     CloseSession(usize),
     CycleSession(bool),
     OpenWorkspace(Box<Workspace>),
+    OpenLocalFolder,
     OpenContainerLogSession(Box<Workspace>),
     OpenWorkspaceInNewWindow(Box<Workspace>),
     OpenSessionInNewWindow(usize),

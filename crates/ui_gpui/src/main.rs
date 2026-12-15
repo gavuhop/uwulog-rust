@@ -56,6 +56,11 @@ fn main() {
     gpui_platform::application()
         .with_assets(UwuIconAssets)
         .run(move |cx| {
+            uwu_ui_gpui::load_embedded_fonts(cx);
+            cx.on_text_scale_factor_change(|cx| {
+                cx.refresh_windows();
+            })
+            .detach();
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             let options = build_main_window_options(bounds);
 
@@ -92,6 +97,8 @@ fn main() {
                 {
                     eprintln!("uwulog-gpui: failed to open main window: {err}");
                     cx.update(|cx| cx.quit());
+                } else {
+                    cx.update(|cx| cx.activate(true));
                 }
             })
             .detach();

@@ -29,8 +29,13 @@ pub fn build_log_counter_model(session: &GuiSession) -> LogCounterModel {
 
     if is_filtering {
         let main = session.view.main_tab();
-        let total_matched = main.total_matched();
         let cached_len = main.stream.cached_logs.len();
+        let raw_matched = main.total_matched();
+        let total_matched = if raw_matched == 0 && cached_len > 0 {
+            cached_len
+        } else {
+            raw_matched
+        };
         let is_exact = main.is_count_exact();
         let total_label = if is_exact {
             format_number(total_matched)
@@ -53,7 +58,12 @@ pub fn build_log_counter_model(session: &GuiSession) -> LogCounterModel {
             is_filtering: true,
         }
     } else {
-        let total_now = session.session.engine.total_processed() as usize;
+        let displayed = session
+            .view
+            .stream(session.view.active_tab)
+            .cached_logs
+            .len();
+        let total_now = (session.session.engine.total_processed() as usize).max(displayed);
         let spilled = session.session.engine.total_spilled() as usize;
         let spill_line = if spilled > 0 {
             format!("\n• Disk Spill: {} logs", format_number(spilled))
@@ -64,11 +74,6 @@ pub fn build_log_counter_model(session: &GuiSession) -> LogCounterModel {
             ActiveTab::Filtered => "Main Stream",
             ActiveTab::Unfiltered => "Raw Stream",
         };
-        let displayed = session
-            .view
-            .stream(session.view.active_tab)
-            .cached_logs
-            .len();
         let tooltip = format!(
             "{stream_name} ({status})\n• Total Ingested: {}\n• In-Memory Buffer: {} / {}{spill_line}\n• Displayed: {}",
             format_number(total_now),

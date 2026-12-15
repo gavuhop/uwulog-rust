@@ -5,7 +5,7 @@ use crate::components::menu_popup::{
 };
 use crate::components::ui::input::estimate_text_width_px;
 use crate::components::ui::TextInputState;
-use crate::theme::{active_gpui_theme, switch_gpui_theme, GpuiTheme};
+use crate::theme::{active_gpui_theme, switch_gpui_theme, GpuiTheme, StyledTypography};
 use crate::views::detail::fields::{render_field_context_menu_interactive, OpenFieldContextMenu};
 use crate::views::detail::{
     render_detail_interactive, DetailCallbacks, DETAIL_MAX_WIDTH, DETAIL_MIN_WIDTH,
@@ -2005,12 +2005,17 @@ impl GpuiShellRoot {
             let is_active = idx == self.active_session_index
                 || active_loc.is_some_and(|al| s.session.location.is_same_docker_project(al));
 
+            let icon = if s.session.location.is_remote() {
+                s.session.location.icon()
+            } else {
+                uwu_icons::IconName::Folder
+            };
             out.push(ProjectPickerSessionInfo {
                 session_index: idx,
                 id: s.session.id,
                 name: s.session.name.clone(),
                 server_name: s.session.location.short_server_name().map(str::to_string),
-                icon: s.session.location.icon(),
+                icon,
                 target_summary: s.session.location.summary(),
                 normalized_dir: s.session.location.normalized_dir(),
                 is_active,
@@ -3974,6 +3979,54 @@ impl GpuiShellRoot {
                     false
                 }
             }
+            AppAction::OpenLocalFolder => {
+                self.clear_context_menus();
+                self.close_main_menu_and_restore(cx);
+                self.overlays.close(OverlayLayer::ProjectPicker);
+                self.search_focused = false;
+                let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some("Open Folder".into()),
+                });
+                cx.spawn(async move |this, cx| match rx.await {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(folder) = paths.into_iter().next() {
+                            let path_str =
+                                uwu_core_workspace::clean_path(&folder.to_string_lossy());
+                            let _ = std::env::set_current_dir(&folder);
+                            let folder_name = uwu_core_workspace::extract_project_name(&path_str);
+                            let ws = Workspace::new(
+                                folder_name,
+                                WorkspaceLocation::local(path_str),
+                                SourceType::Process,
+                            );
+                            let _ = this.update(cx, |shell, cx| {
+                                shell.dispatch_action(AppAction::OpenWorkspace(Box::new(ws)), cx);
+                            });
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        let msg = format!("Failed to open folder dialog: {err}");
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.toasts.push(
+                                uwu_icons::IconName::AlertTriangle,
+                                crate::views::ToastTone::Error,
+                                "Could not open folder picker",
+                                msg,
+                                None,
+                                ToastDismiss::Custom(0),
+                            );
+                            cx.notify();
+                        });
+                    }
+                    Ok(Ok(None)) | Err(_) => {}
+                })
+                .detach();
+                cx.notify();
+                true
+            }
             AppAction::OpenLaunchModal => {
                 self.clear_context_menus();
                 self.close_main_menu_and_restore(cx);
@@ -5065,13 +5118,13 @@ impl GpuiShellRoot {
 
     fn apply_zoom_delta(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {
         self.zoom_factor = (self.zoom_factor + delta).clamp(0.6, 2.5);
-        window.set_rem_size(px(16.0 * self.zoom_factor));
+        window.set_rem_size(px(16.0 * self.zoom_factor * cx.text_scale_factor()));
         cx.notify();
     }
 
     fn reset_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.zoom_factor = 1.0;
-        window.set_rem_size(px(16.0));
+        window.set_rem_size(px(16.0 * cx.text_scale_factor()));
         cx.notify();
     }
 
@@ -5727,6 +5780,8 @@ impl Focusable for GpuiShellRoot {
 impl Render for GpuiShellRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count = self.render_count.saturating_add(1);
+        // Mirror Zed's `setup_ui_font(window, cx)`: keep window rem size synced with zoom & OS text scale.
+        window.set_rem_size(px(16.0 * self.zoom_factor * cx.text_scale_factor()));
         let is_maximized = window.is_maximized();
         let is_window_active = window.is_window_active();
         let vp = window.viewport_size();
@@ -5910,13 +5965,23 @@ impl Render for GpuiShellRoot {
             let shell_weak = cx.entity().downgrade();
             self.active_session().zip(self.table_scrolls.get(&sid)).map(
                 |(session, session_scroll)| {
+                    let table_viewport_size = viewport_size.map(|(vw, vh)| {
+                        let table_w = if session.view.shared.inspector.selected_log.is_some() {
+                            let detail_w = (vw * session.view.shared.inspector.width_ratio)
+                                .clamp(DETAIL_MIN_WIDTH, DETAIL_MAX_WIDTH);
+                            (vw - detail_w).max(240.0)
+                        } else {
+                            vw
+                        };
+                        (table_w, vh)
+                    });
                     render_log_table_live(
                         shell_weak,
                         sid,
                         session,
                         tab,
                         session_scroll.tab(tab),
-                        viewport_size,
+                        table_viewport_size,
                         self.header_drag_pointer_x,
                         self.autoscroll,
                         &self.theme,
@@ -6999,6 +7064,8 @@ impl Render for GpuiShellRoot {
                 }),
             )
             .size_full()
+            .font_ui()
+            .font_weight(gpui::FontWeight::NORMAL)
             .child(render_shell_body_interactive(
                 self.platform,
                 is_maximized,

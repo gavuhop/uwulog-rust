@@ -1,6 +1,6 @@
 //! Pure GPUI Log Table Header (resizable & drag-reorderable columns — Stage 3).
 
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
     div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, Styled, Window,
@@ -12,7 +12,7 @@ use uwu_icons::{gpui_svg, IconName};
 use uwu_ui_core::animation::{Point2D, Rect2D};
 use uwu_ui_core::state::{ColumnItem, ColumnState};
 
-pub const TABLE_HEADER_HEIGHT: f32 = 26.0;
+pub const TABLE_HEADER_HEIGHT: f32 = 28.0;
 
 const MIN_TIMESTAMP_WIDTH: f32 = 130.0;
 const MIN_LEVEL_WIDTH: f32 = 60.0;
@@ -74,6 +74,61 @@ pub fn compute_column_spans(visible_cols: &[ColumnItem], h_scroll_offset: f32) -
         cursor += w;
     }
     spans
+}
+
+/// Computes effective display columns for rendering:
+/// - Ensures `Timestamp` fits `sample_ts` (so ISO-8601 timestamps never clip) and `Level` fits standard badges.
+/// - Expands `Message` (or the last visible column) to fill any remaining `viewport_width` so no
+///   empty dead space appears on the right edge.
+pub fn resolve_effective_columns(
+    visible_cols: &[ColumnItem],
+    sample_ts: Option<&str>,
+    viewport_width: f32,
+) -> Vec<ColumnItem> {
+    if visible_cols.is_empty() {
+        return Vec::new();
+    }
+
+    let ts_chars = sample_ts.map(|s| s.chars().count()).unwrap_or(19);
+    let ts_needed = (ts_chars as f32 * 8.6 + 24.0).clamp(180.0, 296.0);
+    let level_needed = 86.0_f32;
+
+    let mut effective: Vec<ColumnItem> = visible_cols
+        .iter()
+        .map(|col| {
+            let mut c = col.clone();
+            let base_w = clamp_column_width(&c.name, c.width);
+            c.width = match StandardField::from_alias(&c.name) {
+                Some(StandardField::Timestamp) => base_w.max(ts_needed),
+                Some(StandardField::Level) => base_w.max(level_needed),
+                _ => base_w,
+            };
+            c
+        })
+        .collect();
+
+    if viewport_width.is_finite() && viewport_width > 0.0 {
+        let total_w: f32 = effective.iter().map(|c| c.width).sum();
+        // Reserve subtle breathing room for the overlay vertical scrollbar
+        let target_w = (viewport_width - 2.0).max(0.0);
+        if total_w < target_w {
+            let extra = target_w - total_w;
+            let expand_idx = effective
+                .iter()
+                .position(|c| {
+                    matches!(
+                        StandardField::from_alias(&c.name),
+                        Some(StandardField::Message)
+                    )
+                })
+                .unwrap_or(effective.len() - 1);
+            if let Some(target_col) = effective.get_mut(expand_idx) {
+                target_col.width = clamp_column_width(&target_col.name, target_col.width + extra);
+            }
+        }
+    }
+
+    effective
 }
 
 /// Computes total content width of all visible columns.
@@ -207,11 +262,6 @@ pub fn render_table_header_interactive(
         } else {
             theme.text.muted
         };
-        let grip_color = if is_dragged || is_drop_target {
-            theme.text.accent
-        } else {
-            theme.text.muted
-        };
 
         let mut cell = div()
             .id(SharedString::from(format!("table-hdr-col-{col_idx}")))
@@ -224,21 +274,14 @@ pub fn render_table_header_interactive(
             .flex_shrink_0()
             .bg(bg)
             .border_r_1()
-            .border_color(theme.borders.border)
+            .border_color(theme.borders.border_subtle)
             .flex()
             .items_center()
-            .gap(px(4.0))
-            .pl(px(4.0))
+            .pl(px(8.0))
             .pr(px(8.0))
             .overflow_hidden()
             .cursor_grab()
             .hover(move |s| s.bg(hover_bg))
-            .child(
-                gpui_svg(IconName::GripVertical)
-                    .size(px(10.0))
-                    .flex_shrink_0()
-                    .text_color(grip_color),
-            )
             .child(
                 div()
                     .flex_1()
@@ -246,7 +289,8 @@ pub fn render_table_header_interactive(
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(ui_rem(11.0))
+                    .text_ui_sm()
+                    .ui_label_line_height()
                     .text_color(text_color)
                     .child(col.name.to_uppercase()),
             );
@@ -308,7 +352,7 @@ pub fn render_table_header_interactive(
         .overflow_hidden()
         .bg(theme.surfaces.mantle)
         .border_b_1()
-        .border_color(theme.borders.border)
+        .border_color(theme.borders.border_subtle)
         .child(row)
         .into_any_element()
 }
@@ -361,7 +405,7 @@ pub fn render_drag_ghost(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(ui_rem(11.0))
+                .text_ui_sm()
                 .text_color(theme.text.primary)
                 .child(col_name.to_uppercase()),
         )

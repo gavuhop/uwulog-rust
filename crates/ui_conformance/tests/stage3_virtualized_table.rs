@@ -215,8 +215,8 @@ fn stage3_cell_context_menu_builds_filter_copy_highlight_and_raw_actions() {
 
 #[test]
 fn stage3_table_header_clamps_widths_and_finds_drop_target() {
-    assert_eq!(TABLE_HEADER_HEIGHT, 26.0);
-    assert_eq!(TABLE_ROW_HEIGHT, 22.0);
+    assert_eq!(TABLE_HEADER_HEIGHT, 28.0);
+    assert_eq!(TABLE_ROW_HEIGHT, 24.0);
 
     assert!(clamp_column_width("timestamp", 20.0) >= 130.0);
     assert!(clamp_column_width("level", 10.0) >= 60.0);

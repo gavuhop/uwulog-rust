@@ -1,7 +1,7 @@
 //! Pure GPUI Card container primitive.
 
 use crate::theme::{ui_rem, GpuiTheme};
-use gpui::{div, AnyElement, FontWeight, IntoElement, ParentElement, Styled};
+use gpui::{div, AnyElement, IntoElement, ParentElement, Styled};
 
 /// Renders a standard bordered card container backed by [`GpuiTheme`] surface/border tokens.
 pub fn render_card(theme: &GpuiTheme, child: AnyElement) -> AnyElement {
@@ -9,8 +9,8 @@ pub fn render_card(theme: &GpuiTheme, child: AnyElement) -> AnyElement {
         .w_full()
         .bg(theme.surfaces.base)
         .border_1()
-        .border_color(theme.borders.border)
-        .rounded(ui_rem(4.0))
+        .border_color(theme.borders.border_subtle)
+        .rounded(ui_rem(6.0))
         .p(ui_rem(10.0))
         .text_color(theme.text.primary)
         .child(child)
@@ -30,7 +30,6 @@ pub fn render_titled_card(
         .child(
             div()
                 .text_size(ui_rem(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text.accent)
                 .child(title.into()),
         )

@@ -97,7 +97,7 @@ pub fn render_server_options_subview_interactive(
         root = root
             .child(
                 div()
-                    .text_size(ui_rem(11.5))
+                    .text_size(ui_rem(12.0))
                     .text_color(theme.text.muted)
                     .child("Server Nickname"),
             )

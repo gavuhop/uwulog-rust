@@ -149,7 +149,7 @@ pub fn render_autocomplete_popup_interactive(
                 div()
                     .w(px(34.0))
                     .flex_shrink_0()
-                    .text_size(ui_rem(11.0))
+                    .text_size(ui_rem(12.0))
                     .text_color(theme.text.accent)
                     .child(item.op_symbol),
             );
@@ -169,7 +169,7 @@ pub fn render_autocomplete_popup_interactive(
 
         let right = div()
             .flex_shrink_0()
-            .text_size(ui_rem(11.0))
+            .text_size(ui_rem(12.0))
             .text_color(theme.text.muted)
             .child(item.example_syntax);
 

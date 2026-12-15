@@ -1,10 +1,10 @@
 //! Pure GPUI Welcome / Empty-State View.
 
 use crate::components::ui::{AppButton, ButtonVariant, IconButton};
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
-    div, px, AnyElement, App, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use std::rc::Rc;
 use uwu_core_workspace::WorkspaceStore;
@@ -25,8 +25,8 @@ pub struct WelcomeActionHint {
 pub fn welcome_quick_actions() -> Vec<WelcomeActionHint> {
     vec![
         WelcomeActionHint {
-            label: "Open Local Folder / Launch".to_string(),
-            action: AppAction::OpenLaunchModal,
+            label: "Open Local Folder".to_string(),
+            action: AppAction::OpenLocalFolder,
         },
         WelcomeActionHint {
             label: "Open Remote Folder".to_string(),
@@ -60,7 +60,7 @@ pub fn render_welcome_view_interactive(
 ) -> AnyElement {
     let has_recents = !store.recent_workspaces.is_empty();
     let recent_labels = recent_workspace_labels(store);
-    let container_width = if has_recents { 380.0 } else { 320.0 };
+    let container_width = if has_recents { 420.0 } else { 340.0 };
 
     let mut card = div()
         .id("uwu-welcome-card")
@@ -70,8 +70,9 @@ pub fn render_welcome_view_interactive(
         .bg(theme.surfaces.mantle)
         .border_1()
         .border_color(theme.borders.border_subtle)
-        .rounded(px(8.0))
-        .p(px(14.0))
+        .rounded(px(10.0))
+        .shadow_md()
+        .p(px(16.0))
         .flex()
         .flex_col()
         .gap(px(8.0));
@@ -80,8 +81,7 @@ pub fn render_welcome_view_interactive(
         card = card.child(
             div()
                 .flex_shrink_0()
-                .text_size(ui_rem(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_ui_sm()
                 .text_color(theme.text.muted)
                 .child("RECENT PROJECTS"),
         );
@@ -103,17 +103,24 @@ pub fn render_welcome_view_interactive(
             .zip(recent_labels)
             .enumerate()
         {
+            let summary = ws.target_summary();
+            let row_icon = if ws.location.is_remote() {
+                ws.icon()
+            } else {
+                IconName::Folder
+            };
             let mut row = div()
                 .id(SharedString::from(format!("welcome-recent-{idx}")))
                 .flex_shrink_0()
                 .w_full()
-                .h(px(28.0))
+                .min_h(px(38.0))
                 .px(px(8.0))
-                .rounded(px(4.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .text_size(ui_rem(12.0))
+                .gap(px(10.0))
+                .text_ui()
                 .text_color(text_primary)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg));
@@ -140,22 +147,42 @@ pub fn render_welcome_view_interactive(
                 });
             }
 
-            row = row
-                .child(
-                    gpui_svg(ws.icon())
-                        .size(px(14.0))
-                        .flex_shrink_0()
-                        .text_color(theme.text.muted),
-                )
+            let mut text_col = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
+                        .text_ui()
+                        .text_color(text_primary)
                         .child(label),
+                );
+            if !summary.is_empty() {
+                text_col = text_col.child(
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .font_buffer()
+                        .text_ui_sm()
+                        .text_color(theme.text.muted)
+                        .child(summary),
+                );
+            }
+
+            row = row
+                .child(
+                    gpui_svg(row_icon)
+                        .size(px(15.0))
+                        .flex_shrink_0()
+                        .text_color(theme.text.accent),
                 )
+                .child(text_col)
                 .child(
                     div()
                         .flex_shrink_0()
@@ -171,20 +198,20 @@ pub fn render_welcome_view_interactive(
         let mut open_local_btn = AppButton::new("welcome-open-local")
             .label("Open Local Folder")
             .icon(IconName::Folder)
-            .variant(ButtonVariant::Ghost)
+            .variant(ButtonVariant::Default)
             .align_left()
             .full_width();
         if let Some(ref cb) = on_action {
             let local_cb = Rc::clone(cb);
             open_local_btn = open_local_btn.on_click(move |_, window, cx| {
-                local_cb(AppAction::OpenLaunchModal, window, cx);
+                local_cb(AppAction::OpenLocalFolder, window, cx);
             });
         }
 
         let mut open_remote_btn = AppButton::new("welcome-open-remote")
             .label("Open Remote Folder")
             .icon(IconName::Screen)
-            .variant(ButtonVariant::Ghost)
+            .variant(ButtonVariant::Default)
             .align_left()
             .full_width();
         if let Some(ref cb) = on_action {
@@ -214,7 +241,7 @@ pub fn render_welcome_view_interactive(
         if let Some(ref cb) = on_action {
             let local_cb = Rc::clone(cb);
             open_local_btn = open_local_btn.on_click(move |_, window, cx| {
-                local_cb(AppAction::OpenLaunchModal, window, cx);
+                local_cb(AppAction::OpenLocalFolder, window, cx);
             });
         }
 
@@ -266,14 +293,13 @@ pub fn render_welcome_view_interactive(
                         )
                         .child(
                             div()
-                                .text_size(ui_rem(22.0))
-                                .font_weight(FontWeight::BOLD)
+                                .text_size(ui_rem(24.0))
                                 .text_color(theme.text.primary)
                                 .child("Uwu Log"),
                         )
                         .child(
                             div()
-                                .text_size(ui_rem(13.0))
+                                .text_ui()
                                 .text_color(theme.text.muted)
                                 .child("High-performance log viewer & workspace monitor"),
                         ),

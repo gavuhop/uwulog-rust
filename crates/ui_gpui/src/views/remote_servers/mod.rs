@@ -218,6 +218,12 @@ pub fn render_remote_servers_modal_interactive(
         ),
     };
 
+    let footer_hint = if props.state.subview == RemoteSubView::List {
+        "↑↓ Navigate  ·  Enter Select  ·  Esc Close"
+    } else {
+        "↑↓ Navigate  ·  Enter Confirm  ·  Esc Back"
+    };
+
     let panel = div()
         .id("remote-servers-modal-panel")
         .debug_selector(|| "remote-servers-modal-panel".to_string())
@@ -228,11 +234,13 @@ pub fn render_remote_servers_modal_interactive(
         .max_h(px(modal_max_height))
         .flex()
         .flex_col()
+        .gap(ui_rem(8.0))
         .overflow_hidden()
         .bg(theme.surfaces.mantle)
         .border_1()
         .border_color(theme.borders.border)
         .rounded(px(8.0))
+        .shadow_lg()
         .p(ui_rem(14.0))
         .text_color(theme.text.primary)
         .occlude()
@@ -242,7 +250,19 @@ pub fn render_remote_servers_modal_interactive(
         .on_scroll(|_, _, cx| {
             cx.stop_propagation();
         })
-        .child(content);
+        .child(content)
+        .child(div().w_full().h(px(1.0)).bg(theme.borders.border_subtle))
+        .child(
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_end()
+                .text_size(ui_rem(12.0))
+                .text_color(theme.text.muted)
+                .child(footer_hint),
+        );
 
     let mut backdrop = div()
         .id("remote-servers-modal-backdrop")

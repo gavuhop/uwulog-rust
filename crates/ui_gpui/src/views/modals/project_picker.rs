@@ -4,11 +4,11 @@ use crate::components::ui::{
     AppButton, ButtonVariant, IconButton, PopoverContainer, TextInput, TextInputPaintHandler,
     TextInputState, BUTTON_HEIGHT_NORMAL,
 };
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{GpuiTheme, StyledTypography};
 use crate::views::TITLEBAR_HEIGHT;
 use gpui::{
-    div, px, AnyElement, App, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -209,22 +209,29 @@ fn render_picker_row(
         gpui::transparent_black()
     };
 
-    let mut label_col = div().flex_1().min_w_0().flex().flex_col().child(
-        div()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .text_size(ui_rem(12.0))
-            .text_color(theme.text.primary)
-            .child(label.to_string()),
-    );
+    let mut label_col = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(1.0))
+        .child(
+            div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_ui()
+                .text_color(theme.text.primary)
+                .child(label.to_string()),
+        );
     if !subtitle.is_empty() {
         label_col = label_col.child(
             div()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(ui_rem(10.0))
+                .font_buffer()
+                .text_ui_sm()
                 .text_color(theme.text.muted)
                 .child(subtitle.to_string()),
         );
@@ -379,7 +386,7 @@ pub fn render_project_picker_popup_interactive(
             div()
                 .px(px(6.0))
                 .py(px(4.0))
-                .text_size(ui_rem(11.0))
+                .text_ui_sm()
                 .text_color(theme.text.muted)
                 .child("No matching open sessions"),
         );
@@ -418,7 +425,7 @@ pub fn render_project_picker_popup_interactive(
             div()
                 .px(px(6.0))
                 .py(px(4.0))
-                .text_size(ui_rem(11.0))
+                .text_ui_sm()
                 .text_color(theme.text.muted)
                 .child("No other recent projects"),
         );
@@ -426,9 +433,14 @@ pub fn render_project_picker_popup_interactive(
         for (idx, ws) in filtered_recent.iter().enumerate() {
             let label = format_project_display_label(&ws.name, ws.short_server_name());
             let summary = ws.target_summary();
+            let ws_icon = if ws.location.is_remote() {
+                ws.icon()
+            } else {
+                IconName::Folder
+            };
             let row = render_picker_row(
                 format!("picker-recent-{idx}"),
-                ws.icon(),
+                ws_icon,
                 &label,
                 &summary,
                 false,
@@ -445,23 +457,23 @@ pub fn render_project_picker_popup_interactive(
     }
 
     let mut open_folder_btn = AppButton::new("picker-open-folder-btn")
-        .label("Open Folder / Launch...")
+        .label("Open Local Folder")
         .icon(IconName::FolderOpen)
-        .variant(ButtonVariant::Ghost)
+        .variant(ButtonVariant::Default)
         .align_left()
         .full_width();
     if let Some(ref cb) = callbacks.on_action {
         let cb = Rc::clone(cb);
         open_folder_btn = open_folder_btn.on_click(move |_, window, cx| {
             cb(AppAction::CloseProjectPicker, window, cx);
-            cb(AppAction::OpenLaunchModal, window, cx);
+            cb(AppAction::OpenLocalFolder, window, cx);
         });
     }
 
     let mut remote_btn = AppButton::new("picker-remote-servers-btn")
-        .label("Remote Servers...")
+        .label("Open Remote Folder")
         .icon(IconName::Server)
-        .variant(ButtonVariant::Ghost)
+        .variant(ButtonVariant::Default)
         .align_left()
         .full_width();
     if let Some(ref cb) = callbacks.on_action {
@@ -482,8 +494,7 @@ pub fn render_project_picker_popup_interactive(
         .child(
             div()
                 .px(px(4.0))
-                .text_size(ui_rem(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_ui_sm()
                 .text_color(theme.text.muted)
                 .child("This Window"),
         )
@@ -492,8 +503,7 @@ pub fn render_project_picker_popup_interactive(
         .child(
             div()
                 .px(px(4.0))
-                .text_size(ui_rem(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_ui_sm()
                 .text_color(theme.text.muted)
                 .child("Recent Projects"),
         )
@@ -510,7 +520,7 @@ pub fn render_project_picker_popup_interactive(
         );
 
     let mut popover =
-        PopoverContainer::new("zed-project-picker-popup", 48.0, TITLEBAR_HEIGHT + 4.0)
+        PopoverContainer::new("zed-project-picker-popup", 34.0, TITLEBAR_HEIGHT + 4.0)
             .width(PICKER_WIDTH)
             .max_height(PICKER_MAX_HEIGHT)
             .backdrop_top(TITLEBAR_HEIGHT);

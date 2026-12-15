@@ -1,6 +1,6 @@
 //! Pure GPUI Detail Inspector multiline message & payload text box (Stage 4).
 
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use crate::views::detail::fields::{
     render_highlighted_text_inline, FieldContextMenuOpenCallback, OpenFieldContextMenu,
 };
@@ -10,7 +10,7 @@ use gpui::{
 };
 use std::collections::HashSet;
 
-const LINE_HEIGHT_PX: f32 = 17.0;
+const LINE_HEIGHT_PX: f32 = 21.0;
 
 /// Renders a multiline scrollable message box with ANSI parsing/rendering.
 pub fn render_text_box(text: &str, theme: &GpuiTheme) -> AnyElement {
@@ -61,7 +61,8 @@ pub fn render_text_box_interactive(
                     .id(SharedString::from(format!("detail-tb-line-{line_idx}")))
                     .w_full()
                     .min_h(px(LINE_HEIGHT_PX))
-                    .text_size(ui_rem(12.0))
+                    .text_size(ui_rem(14.0))
+                    .line_height(gpui::relative(1.5))
                     .text_color(default_color)
                     .child(render_highlighted_text_inline(
                         clean_line,
@@ -86,6 +87,7 @@ pub fn render_text_box_interactive(
         .border_color(theme.borders.border_subtle)
         .rounded(px(4.0))
         .p(px(8.0))
+        .font_buffer()
         .child(lines_col);
 
     if let (Some(f_name), Some(cb)) = (field_name, on_context_menu) {

@@ -2,7 +2,7 @@
 
 use crate::components::ui::{AppButton, ButtonVariant, CountBadge, ModalContainer};
 use crate::theme::{ui_rem, GpuiTheme};
-use gpui::{div, AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, Window};
+use gpui::{div, AnyElement, App, IntoElement, ParentElement, Styled, Window};
 use std::rc::Rc;
 use uwu_core_keymap::{KeyAction, KeyContext, KeymapManager};
 use uwu_icons::{gpui_svg, IconName};
@@ -82,7 +82,6 @@ pub fn render_about_modal_interactive(
                 .child(
                     div()
                         .text_size(ui_rem(18.0))
-                        .font_weight(FontWeight::BOLD)
                         .text_color(theme.text.accent)
                         .child(info.app_name),
                 )

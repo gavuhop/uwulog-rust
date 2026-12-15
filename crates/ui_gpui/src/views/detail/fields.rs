@@ -1,11 +1,11 @@
 //! Pure GPUI Log Detail Inspector fields helpers & context menu (Stage 4).
 
 use crate::components::ui::PopoverContainer;
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use crate::views::table::cell::build_highlighted_segments;
 use gpui::{
-    div, px, AnyElement, App, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, Styled, StyledText, Window,
+    div, px, AnyElement, App, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, Styled, StyledText, Window,
 };
 use std::collections::HashSet;
 use std::ops::Range;
@@ -167,18 +167,27 @@ pub fn render_meta_field_interactive(
         .flex()
         .items_start()
         .gap(px(6.0))
-        .text_size(ui_rem(12.0))
+        .text_size(ui_rem(14.0))
         .hover(move |s| s.bg(hover_bg))
         .child(
             div()
                 .flex_shrink_0()
                 .text_color(theme.text.muted)
-                .font_weight(FontWeight::MEDIUM)
                 .child(format!("{label}:")),
         )
-        .child(div().flex_1().min_w_0().text_color(value_color).child(
-            render_highlighted_text_inline(value, value_color, highlighted_terms, theme),
-        ));
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .font_buffer()
+                .text_color(value_color)
+                .child(render_highlighted_text_inline(
+                    value,
+                    value_color,
+                    highlighted_terms,
+                    theme,
+                )),
+        );
 
     if let Some(cb) = on_context_menu {
         let key_owned = label.to_string();
@@ -229,7 +238,7 @@ pub fn render_kv_field_interactive(
             .bg(theme.surfaces.surface0)
             .border_1()
             .border_color(theme.borders.border_subtle)
-            .text_size(ui_rem(11.0))
+            .text_size(ui_rem(12.0))
             .text_color(theme.text.muted)
             .child("null")
             .into_any_element()
@@ -237,6 +246,7 @@ pub fn render_kv_field_interactive(
         div()
             .flex_1()
             .min_w_0()
+            .font_buffer()
             .text_color(val_color)
             .child(render_highlighted_text_inline(
                 value,
@@ -256,13 +266,13 @@ pub fn render_kv_field_interactive(
         .flex()
         .items_start()
         .gap(px(6.0))
-        .text_size(ui_rem(12.0))
+        .text_size(ui_rem(14.0))
         .hover(move |s| s.bg(hover_bg))
         .child(
             div()
                 .flex_shrink_0()
+                .font_buffer()
                 .text_color(theme.text.accent)
-                .font_weight(FontWeight::MEDIUM)
                 .child(format!("{key}:")),
         )
         .child(value_el);

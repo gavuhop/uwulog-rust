@@ -51,7 +51,7 @@ windows-registry = "0.5"
 
 # Graphical UI (Pure GPUI)
 gpui = "0.3"
-gpui_platform = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11", "font-kit"] }
 
 # Internal Workspace Crates
 uwu-core-util = { path = "crates/core_util" }

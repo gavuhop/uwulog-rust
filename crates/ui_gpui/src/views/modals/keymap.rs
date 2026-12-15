@@ -5,10 +5,10 @@ use crate::components::ui::{
     AppButton, ButtonVariant, IconButton, ModalContainer, TextInput, TextInputPaintHandler,
     TextInputState,
 };
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
-    div, px, AnyElement, App, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -240,6 +240,85 @@ pub fn format_keystroke_zed(ks: &Keystroke) -> String {
     parts.join("-")
 }
 
+/// Splits a formatted Zed keystroke string (e.g. `"Ctrl-Shift-K"`, `"Ctrl--"`, `"Enter"`)
+/// into individual keycap tokens for pill rendering.
+fn keycap_parts(ks: &Keystroke) -> Vec<&'static str> {
+    let mut parts = Vec::with_capacity(5);
+    if ks.ctrl {
+        parts.push("Ctrl");
+    }
+    if ks.alt {
+        parts.push("Alt");
+    }
+    if ks.shift {
+        parts.push("Shift");
+    }
+    if ks.mac_cmd {
+        parts.push("Cmd");
+    }
+    let key_str = match ks.key {
+        Key::ArrowUp => "↑",
+        Key::ArrowDown => "↓",
+        Key::ArrowLeft => "←",
+        Key::ArrowRight => "→",
+        Key::Enter => "Enter",
+        Key::Escape => "Esc",
+        Key::Tab => "Tab",
+        Key::Space => "Space",
+        Key::Backspace => "⌫",
+        Key::Delete => "Del",
+        Key::Insert => "Ins",
+        Key::Home => "Home",
+        Key::End => "End",
+        Key::PageUp => "PgUp",
+        Key::PageDown => "PgDn",
+        Key::Equals => "=",
+        Key::Plus => "+",
+        Key::Minus => "-",
+        Key::OpenBracket => "[",
+        Key::CloseBracket => "]",
+        Key::Comma => ",",
+        Key::Period => ".",
+        Key::Slash => "/",
+        Key::Backslash => "\\",
+        Key::Semicolon => ";",
+        Key::Quote => "'",
+        _ => format_key(ks.key),
+    };
+    parts.push(key_str);
+    parts
+}
+
+/// Renders Zed-style monospace keycap chips for a keybinding row.
+fn render_keycaps(keystroke: Option<&Keystroke>, theme: &GpuiTheme) -> AnyElement {
+    let Some(ks) = keystroke else {
+        return div()
+            .text_ui_sm()
+            .text_color(theme.text.muted)
+            .child("Unbound")
+            .into_any_element();
+    };
+
+    let mut strip = div().flex().items_center().gap(px(3.0));
+    for part in keycap_parts(ks) {
+        strip = strip.child(
+            div()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .bg(theme.surfaces.surface0)
+                .border_1()
+                .border_color(theme.borders.border_subtle)
+                .font_buffer()
+                .text_ui_sm()
+                .ui_label_line_height()
+                .text_color(theme.text.primary)
+                .child(part),
+        );
+    }
+    strip.into_any_element()
+}
+
 /// Converts a [`KeyAction`] to its Zed-style humanized name (e.g. `"window: open keymap modal"`).
 pub fn humanize_action_name(action: &KeyAction) -> String {
     action.humanized_name()
@@ -326,9 +405,8 @@ pub fn render_keymap_modal_interactive(
         } else {
             "Record Keys"
         })
-        .icon("⌨")
+        .icon(IconName::Terminal)
         .small()
-        .bordered()
         .variant(if state.search_recording {
             ButtonVariant::Selected
         } else {
@@ -398,8 +476,7 @@ pub fn render_keymap_modal_interactive(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .text_size(ui_rem(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_ui_sm()
         .text_color(theme.text.muted)
         .child(div().w(px(240.0)).flex_shrink_0().child("Action"))
         .child(div().w(px(145.0)).flex_shrink_0().child("Keystrokes"))
@@ -433,20 +510,28 @@ pub fn render_keymap_modal_interactive(
     } else {
         for (idx, item) in rows.iter().enumerate() {
             let zebra_bg = if idx % 2 == 1 {
-                theme.surfaces.surface0
+                theme.surfaces.mantle
             } else {
                 theme.surfaces.base
             };
             let action_label = humanize_action_name(&item.action);
-            let (ks_label, ks_color) = match item.keystroke {
-                Some(ref ks) => (format_keystroke_zed(ks), theme.text.primary),
-                None => ("<none>".to_string(), theme.text.muted),
-            };
             let ctx_label = format_context_path(&item.context).to_string();
-            let (src_label, src_color) = if item.is_user {
-                ("User", theme.text.accent)
+            let source_badge = if item.is_user {
+                div()
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .rounded(px(3.0))
+                    .bg(theme.log.row_selected)
+                    .text_ui_sm()
+                    .text_color(theme.text.accent)
+                    .child("User")
+                    .into_any_element()
             } else {
-                ("Default", theme.text.muted)
+                div()
+                    .text_ui_sm()
+                    .text_color(theme.text.muted)
+                    .child("Default")
+                    .into_any_element()
             };
 
             let mut actions_slot = div()
@@ -512,7 +597,7 @@ pub fn render_keymap_modal_interactive(
             let mut row = div()
                 .id(SharedString::from(format!("keymap-modal-row-{idx}")))
                 .w_full()
-                .h(ui_rem(26.0))
+                .h(ui_rem(28.0))
                 .px(px(8.0))
                 .bg(zebra_bg)
                 .flex()
@@ -527,7 +612,7 @@ pub fn render_keymap_modal_interactive(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(ui_rem(11.5))
+                        .text_ui()
                         .text_color(theme.text.primary)
                         .child(action_label),
                 )
@@ -536,12 +621,9 @@ pub fn render_keymap_modal_interactive(
                         .w(px(145.0))
                         .flex_shrink_0()
                         .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(ui_rem(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ks_color)
-                        .child(ks_label),
+                        .flex()
+                        .items_center()
+                        .child(render_keycaps(item.keystroke.as_ref(), theme)),
                 )
                 .child(
                     div()
@@ -550,7 +632,7 @@ pub fn render_keymap_modal_interactive(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(ui_rem(11.0))
+                        .text_ui_sm()
                         .text_color(theme.text.muted)
                         .child(ctx_label),
                 )
@@ -558,9 +640,9 @@ pub fn render_keymap_modal_interactive(
                     div()
                         .w(px(62.0))
                         .flex_shrink_0()
-                        .text_size(ui_rem(11.0))
-                        .text_color(src_color)
-                        .child(src_label),
+                        .flex()
+                        .items_center()
+                        .child(source_badge),
                 )
                 .child(actions_slot);
 
@@ -581,9 +663,9 @@ pub fn render_keymap_modal_interactive(
 
     let table_box = div()
         .w_full()
-        .rounded(px(4.0))
+        .rounded(px(6.0))
         .border_1()
-        .border_color(theme.borders.border)
+        .border_color(theme.borders.border_subtle)
         .bg(theme.surfaces.base)
         .overflow_hidden()
         .flex()

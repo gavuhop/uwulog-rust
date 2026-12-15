@@ -1,6 +1,6 @@
 //! Pure GPUI Log Table cell extraction, ANSI + term highlighting & rendering (Stage 3).
 
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use crate::views::table::TABLE_ROW_HEIGHT;
 use gpui::{
     div, px, AnyElement, HighlightStyle, Hsla, IntoElement, ParentElement, Styled, StyledText,
@@ -241,6 +241,15 @@ pub fn render_cell(
         40.0
     };
 
+    let std_field = StandardField::from_alias(col_name);
+    let cell_color = if matches!(std_field, Some(StandardField::Timestamp))
+        && event.color == uwu_core_schema::LogColor::Default
+    {
+        theme.text.muted
+    } else {
+        row_color
+    };
+
     let mut cell = div()
         .w(px(cell_w))
         .min_w(px(cell_w))
@@ -249,12 +258,13 @@ pub fn render_cell(
         .flex_shrink_0()
         .flex()
         .items_center()
-        .px(px(6.0))
+        .px(px(8.0))
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_size(ui_rem(12.0))
-        .text_color(row_color);
+        .font_buffer()
+        .text_buffer()
+        .text_color(cell_color);
 
     if state.is_row_highlighted {
         cell = cell.bg(theme.log.row_highlight);
@@ -267,12 +277,12 @@ pub fn render_cell(
         return cell.child(display_text.into_owned()).into_any_element();
     }
 
-    let segments = build_highlighted_segments(&display_text, row_color, highlighted_terms, theme);
+    let segments = build_highlighted_segments(&display_text, cell_color, highlighted_terms, theme);
     if segments.is_empty() {
         return cell.into_any_element();
     }
 
-    if segments.len() == 1 && segments[0].bg.is_none() && segments[0].color == row_color {
+    if segments.len() == 1 && segments[0].bg.is_none() && segments[0].color == cell_color {
         return cell.child(segments[0].text.clone()).into_any_element();
     }
 

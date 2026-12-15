@@ -1,10 +1,10 @@
 //! Pure GPUI ModalContainer primitive with backdrop scrim, header, body, and optional footer.
 
 use crate::components::ui::IconButton;
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
-    div, px, AnyElement, App, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, Styled, Window,
+    div, px, AnyElement, App, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, Styled, Window,
 };
 use std::rc::Rc;
 use uwu_icons::IconName;
@@ -134,6 +134,7 @@ impl ModalContainer {
             .border_1()
             .border_color(theme.borders.border)
             .rounded(ui_rem(8.0))
+            .shadow_lg()
             .p(ui_rem(16.0))
             .flex()
             .flex_col()
@@ -164,8 +165,7 @@ impl ModalContainer {
                 .gap(ui_rem(2.0))
                 .child(
                     div()
-                        .text_size(ui_rem(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_ui_lg()
                         .text_color(theme.text.primary)
                         .child(self.title),
                 );
@@ -173,7 +173,7 @@ impl ModalContainer {
             if let Some(subtitle) = self.subtitle {
                 title_col = title_col.child(
                     div()
-                        .text_size(ui_rem(11.0))
+                        .text_ui_sm()
                         .text_color(theme.text.muted)
                         .child(subtitle),
                 );

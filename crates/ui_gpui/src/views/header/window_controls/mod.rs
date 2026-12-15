@@ -11,8 +11,8 @@ pub use windows::{WINDOW_CONTROL_BTN_HEIGHT, WINDOW_CONTROL_BTN_WIDTH};
 
 use crate::theme::{ui_rem, GpuiTheme};
 use gpui::{
-    div, px, AnyElement, App, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Styled, Window, WindowControlArea,
+    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
+    Window, WindowControlArea,
 };
 use std::rc::Rc;
 
@@ -242,7 +242,6 @@ pub fn render_titlebar_chrome_interactive(
                 }
             })
             .text_size(ui_rem(12.0))
-            .font_weight(FontWeight::MEDIUM)
             .text_color(theme.text.primary)
             .child(
                 div()

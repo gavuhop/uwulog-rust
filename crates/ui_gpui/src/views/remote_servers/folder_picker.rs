@@ -203,7 +203,7 @@ pub fn render_folder_picker_subview_interactive(
         root = root.child(
             div()
                 .px(ui_rem(6.0))
-                .text_size(ui_rem(10.5))
+                .text_size(ui_rem(12.0))
                 .text_color(theme.text.muted)
                 .child("Loading directories..."),
         );

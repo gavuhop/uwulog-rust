@@ -4,8 +4,8 @@ use crate::components::ui::{AppButton, ButtonVariant, PopoverContainer};
 use crate::theme::{ui_rem, GpuiTheme};
 use crate::views::TITLEBAR_HEIGHT;
 use gpui::{
-    div, px, transparent_black, AnyElement, App, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, transparent_black, AnyElement, App, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use std::rc::Rc;
 use uwu_icons::{gpui_svg, IconName};
@@ -95,7 +95,6 @@ pub fn render_history_popup_interactive(
                 .child(
                     div()
                         .text_size(ui_rem(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text.accent)
                         .child("Search History"),
                 ),
@@ -125,7 +124,7 @@ pub fn render_history_popup_interactive(
             div()
                 .px(px(6.0))
                 .py(px(4.0))
-                .text_size(ui_rem(11.0))
+                .text_size(ui_rem(12.0))
                 .text_color(theme.text.muted)
                 .child("No search history yet."),
         );

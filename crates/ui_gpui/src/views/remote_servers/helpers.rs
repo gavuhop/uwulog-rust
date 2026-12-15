@@ -1,11 +1,11 @@
 //! Pure GPUI Remote Servers path, caching, navigation & layout helpers (Stage 6).
 
 use crate::components::ui::{AppButton, ButtonVariant};
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use crate::views::TITLEBAR_HEIGHT;
 use gpui::{
-    div, px, AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, ClickEvent, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -296,7 +296,8 @@ pub(crate) fn render_remote_list_row(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(ui_rem(12.0))
+                        .text_ui()
+                        .ui_label_line_height()
                         .text_color(fg_color)
                         .child(props.label.to_string()),
                 ),
@@ -315,7 +316,8 @@ pub(crate) fn render_remote_list_row(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(ui_rem(11.0))
+                .text_ui_sm()
+                .ui_label_line_height()
                 .text_color(end_color)
                 .child(end_text.to_string()),
         );
@@ -343,8 +345,7 @@ pub(crate) fn render_remote_section_title(title: &str, theme: &GpuiTheme) -> Any
         .child(
             div()
                 .px(ui_rem(6.0))
-                .text_size(ui_rem(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_ui_sm()
                 .text_color(theme.text.muted)
                 .child(title.to_string()),
         )
@@ -432,7 +433,6 @@ pub(crate) fn render_remote_subview_header(
             .whitespace_nowrap()
             .text_ellipsis()
             .text_size(ui_rem(13.0))
-            .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.text.primary)
             .child(title.to_string()),
     );

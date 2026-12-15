@@ -10,7 +10,7 @@ use crate::components::ui::{
     AppButton, ButtonVariant, IconButton, TabButton, TextInputPaintHandler, TextInputState,
     BUTTON_HEIGHT_SMALL,
 };
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use counter::render_log_counter;
 use gpui::{
     div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -293,7 +293,7 @@ pub(crate) fn render_header_with_paint(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(ui_rem(11.5))
+                        .text_ui_sm()
                         .text_color(fg)
                         .child(remote.short_label().to_string()),
                 );
@@ -315,28 +315,52 @@ pub(crate) fn render_header_with_paint(
             left_cluster = left_cluster.child(
                 div()
                     .px(px(1.0))
-                    .text_size(ui_rem(11.0))
+                    .text_ui_sm()
                     .text_color(theme.text.muted)
                     .child("/"),
             );
         }
-        let mut proj_btn = AppButton::new("header-project-btn")
-            .label(session.session.name.clone())
-            .small()
-            .variant(ButtonVariant::Ghost);
+        let mut proj_btn = div()
+            .id("header-project-btn")
+            .debug_selector(|| "header-project-btn".to_string())
+            .flex_shrink_0()
+            .h(ui_rem(BUTTON_HEIGHT_SMALL))
+            .max_w(px(120.0))
+            .px(ui_rem(6.0))
+            .rounded(ui_rem(4.0))
+            .flex()
+            .items_center()
+            .gap(ui_rem(4.0))
+            .text_ui_sm()
+            .ui_label_line_height()
+            .text_color(theme.text.primary)
+            .cursor_pointer()
+            .hover({
+                let hover_bg = theme.surfaces.surface0;
+                move |s| s.bg(hover_bg)
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(session.session.name.clone()),
+            )
+            .child(
+                gpui_svg(IconName::ChevronDown)
+                    .size(ui_rem(10.0))
+                    .flex_shrink_0()
+                    .text_color(theme.text.muted),
+            );
         if let Some(ref cb) = on_action {
             let cb = Rc::clone(cb);
             proj_btn = proj_btn.on_click(move |_, window, cx| {
                 cb(AppAction::ToggleProjectPicker, window, cx);
             });
         }
-        left_cluster = left_cluster.child(
-            div()
-                .max_w(px(76.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child(proj_btn.render(theme)),
-        );
+        left_cluster = left_cluster.child(proj_btn);
     }
 
     if let Some(switcher_pill) = devcontainer::render_docker_source_switcher_pill_interactive(
@@ -404,25 +428,25 @@ pub(crate) fn render_header_with_paint(
     // Dedicated empty drag spacer after search bar
     bar = bar.child(render_header_drag_spacer("header-drag-spacer-right", 4.0));
 
-    // Right non-shrinking cluster: Log counter + Toolbar + Right window controls
+    // Right non-shrinking cluster: Toolbar + Log counter + Right window controls (matching egui layout)
     let mut right_cluster = div()
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(3.0))
-        .child(
-            div()
-                .max_w(px(76.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child(render_log_counter(session, theme)),
-        )
+        .gap(px(4.0))
         .child(render_toolbar_interactive(
             session,
             is_columns_open,
             theme,
             on_action,
-        ));
+        ))
+        .child(
+            div()
+                .max_w(px(86.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(render_log_counter(session, theme)),
+        );
 
     if let Some(right_controls) =
         render_right_window_controls_interactive(platform, is_maximized, theme, on_window_close)

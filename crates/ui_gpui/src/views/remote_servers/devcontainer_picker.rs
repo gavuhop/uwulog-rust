@@ -6,7 +6,7 @@ use super::helpers::{
 use super::types::{DevContainerPickerStage, DevContainerPickerState};
 use crate::components::ui::{AppButton, ButtonVariant};
 use crate::theme::{ui_rem, GpuiTheme};
-use gpui::{div, AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, Task, Window};
+use gpui::{div, AnyElement, App, IntoElement, ParentElement, Styled, Task, Window};
 use std::path::PathBuf;
 use std::rc::Rc;
 use uwu_core_workspace::DockerConnection;
@@ -181,14 +181,13 @@ pub fn render_devcontainer_picker_subview_interactive(
                 .gap(ui_rem(8.0))
                 .child(
                     div()
-                        .text_size(ui_rem(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(ui_rem(14.0))
                         .text_color(theme.text.primary)
                         .child(format!("Connecting to Dev Container for `{folder_name}`…")),
                 )
                 .child(
                     div()
-                        .text_size(ui_rem(11.0))
+                        .text_size(ui_rem(12.0))
                         .text_color(theme.text.muted)
                         .child("Probing Docker daemon and `.devcontainer/devcontainer.json` in background."),
                 )

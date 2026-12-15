@@ -4,8 +4,8 @@ use crate::components::ui::card::render_titled_card;
 use crate::components::ui::{AppButton, ButtonVariant, ModalContainer, TextInput, TextInputState};
 use crate::theme::{ui_rem, GpuiTheme};
 use gpui::{
-    div, AnyElement, App, Bounds, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Styled, Window,
+    div, AnyElement, App, Bounds, InteractiveElement, IntoElement, ParentElement, Pixels, Styled,
+    Window,
 };
 use std::rc::Rc;
 use uwu_core_keymap::{KeyAction, KeyContext, KeymapManager};
@@ -203,6 +203,7 @@ fn build_modal_text_input(
     let mut input = TextInput::new(id)
         .placeholder(placeholder)
         .bordered()
+        .monospace()
         .height(26.0);
     if let Some(w) = width {
         input = input.width(w);
@@ -239,10 +240,7 @@ pub fn render_launch_modal_interactive(
     callbacks: LaunchModalCallbacks,
 ) -> AnyElement {
     // 1. Performance card (Capacity & Display Limit)
-    let mut cap_minus = AppButton::new("launch-cap-minus")
-        .label("-")
-        .small()
-        .bordered();
+    let mut cap_minus = AppButton::new("launch-cap-minus").label("-").small();
     if let Some(ref cb) = callbacks.on_adjust_capacity {
         let cb = Rc::clone(cb);
         cap_minus = cap_minus.on_click(move |_, window, cx| {
@@ -250,10 +248,7 @@ pub fn render_launch_modal_interactive(
             cb(-10_000, window, cx);
         });
     }
-    let mut cap_plus = AppButton::new("launch-cap-plus")
-        .label("+")
-        .small()
-        .bordered();
+    let mut cap_plus = AppButton::new("launch-cap-plus").label("+").small();
     if let Some(ref cb) = callbacks.on_adjust_capacity {
         let cb = Rc::clone(cb);
         cap_plus = cap_plus.on_click(move |_, window, cx| {
@@ -272,7 +267,7 @@ pub fn render_launch_modal_interactive(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(ui_rem(12.0))
+                .text_size(ui_rem(14.0))
                 .text_color(theme.text.primary)
                 .child("RingBuffer Capacity (-C):"),
         )
@@ -296,10 +291,7 @@ pub fn render_launch_modal_interactive(
                 .child(cap_plus.render(theme)),
         );
 
-    let mut limit_minus = AppButton::new("launch-limit-minus")
-        .label("-")
-        .small()
-        .bordered();
+    let mut limit_minus = AppButton::new("launch-limit-minus").label("-").small();
     if let Some(ref cb) = callbacks.on_adjust_display_limit {
         let cb = Rc::clone(cb);
         limit_minus = limit_minus.on_click(move |_, window, cx| {
@@ -307,10 +299,7 @@ pub fn render_launch_modal_interactive(
             cb(-1_000, window, cx);
         });
     }
-    let mut limit_plus = AppButton::new("launch-limit-plus")
-        .label("+")
-        .small()
-        .bordered();
+    let mut limit_plus = AppButton::new("launch-limit-plus").label("+").small();
     if let Some(ref cb) = callbacks.on_adjust_display_limit {
         let cb = Rc::clone(cb);
         limit_plus = limit_plus.on_click(move |_, window, cx| {
@@ -329,7 +318,7 @@ pub fn render_launch_modal_interactive(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(ui_rem(12.0))
+                .text_size(ui_rem(14.0))
                 .text_color(theme.text.primary)
                 .child("Display Limit (-n):"),
         )
@@ -423,7 +412,7 @@ pub fn render_launch_modal_interactive(
             .gap(ui_rem(4.0))
             .child(
                 div()
-                    .text_size(ui_rem(12.0))
+                    .text_size(ui_rem(14.0))
                     .text_color(theme.text.primary)
                     .child("Command string:"),
             )
@@ -445,7 +434,7 @@ pub fn render_launch_modal_interactive(
             .gap(ui_rem(4.0))
             .child(
                 div()
-                    .text_size(ui_rem(12.0))
+                    .text_size(ui_rem(14.0))
                     .text_color(theme.text.primary)
                     .child("Log file path:"),
             )
@@ -469,7 +458,7 @@ pub fn render_launch_modal_interactive(
         .gap(ui_rem(4.0))
         .child(
             div()
-                .text_size(ui_rem(12.0))
+                .text_size(ui_rem(14.0))
                 .text_color(theme.text.primary)
                 .child("Working directory:"),
         )
@@ -532,8 +521,7 @@ pub fn render_launch_modal_interactive(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(ui_rem(11.5))
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(ui_rem(12.0))
                         .text_color(theme.status.error)
                         .child(err_msg.to_string()),
                 ),
@@ -575,7 +563,7 @@ pub fn render_launch_modal_interactive(
         .gap(ui_rem(8.0))
         .child(
             div()
-                .text_size(ui_rem(10.5))
+                .text_size(ui_rem(12.0))
                 .text_color(theme.text.muted)
                 .child(format!("Tab: next field · {confirm_hint}: apply")),
         )

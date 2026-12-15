@@ -132,7 +132,7 @@ pub fn render_toolbar_interactive(
     let col_variant = if state.is_columns_open {
         ButtonVariant::Selected
     } else {
-        ButtonVariant::Default
+        ButtonVariant::Ghost
     };
     let mut cols_btn = IconButton::new("toolbar-columns-btn", IconName::TableColumns)
         .size(24.0)
@@ -152,7 +152,7 @@ pub fn render_toolbar_interactive(
     // 2. Source Launch / Settings Button
     let mut settings_btn = IconButton::new("toolbar-settings-btn", IconName::Settings)
         .size(24.0)
-        .variant(ButtonVariant::Default);
+        .variant(ButtonVariant::Ghost);
     if let Some(ref cb) = on_action {
         let cb = Rc::clone(cb);
         settings_btn = settings_btn.on_click(move |_, window, cx| {
@@ -190,7 +190,7 @@ pub fn render_toolbar_interactive(
     } else {
         let mut restart_btn = IconButton::new("toolbar-restart-btn", IconName::Restart)
             .size(24.0)
-            .variant(ButtonVariant::Default);
+            .variant(ButtonVariant::Ghost);
         if let Some(ref cb) = on_action {
             let cb = Rc::clone(cb);
             restart_btn = restart_btn.on_click(move |_, window, cx| {

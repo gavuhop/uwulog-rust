@@ -1,6 +1,6 @@
 //! Pure GPUI TextInput primitive with UTF-8/IME-safe editing & Filter DSL syntax highlighting.
 
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
     canvas, div, px, transparent_black, AnyElement, App, Bounds, ClickEvent, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, SharedString,
@@ -917,6 +917,7 @@ pub struct TextInput {
     pub password: bool,
     pub bordered: bool,
     pub dsl_highlighted: bool,
+    pub monospace: bool,
     pub leading_icon: Option<IconName>,
     pub width: Option<f32>,
     pub height: f32,
@@ -932,6 +933,7 @@ impl TextInput {
             password: false,
             bordered: false,
             dsl_highlighted: false,
+            monospace: false,
             leading_icon: None,
             width: None,
             height: crate::components::ui::BUTTON_HEIGHT_NORMAL,
@@ -957,6 +959,11 @@ impl TextInput {
 
     pub fn dsl_highlighted(mut self, enabled: bool) -> Self {
         self.dsl_highlighted = enabled;
+        self
+    }
+
+    pub fn monospace(mut self) -> Self {
+        self.monospace = true;
         self
     }
 
@@ -994,7 +1001,7 @@ impl TextInput {
         let border_color = if focused {
             theme.borders.border_focused
         } else if self.bordered {
-            theme.borders.border
+            theme.borders.border_subtle
         } else {
             transparent_black()
         };
@@ -1024,12 +1031,18 @@ impl TextInput {
             .gap(ui_rem(6.0))
             .overflow_hidden()
             .whitespace_nowrap()
-            .text_size(ui_rem(12.0))
+            .text_ui()
             .text_color(theme.text.primary)
             .cursor_text()
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             });
+
+        container = if self.monospace || self.dsl_highlighted {
+            container.font_buffer().text_size(ui_rem(14.0))
+        } else {
+            container.text_ui()
+        };
 
         container = if let Some(w) = self.width {
             container.w(ui_rem(w)).flex_shrink_0()
@@ -1087,12 +1100,20 @@ impl TextInput {
                 let clamped = state.clamp_boundary(byte_idx);
                 raw[..clamped].chars().count() * bullet_len
             };
-            let selection = state
-                .selection()
-                .map(|r| map_byte_to_masked(r.start)..map_byte_to_masked(r.end));
-            let marked = state
-                .marked_range()
-                .map(|r| map_byte_to_masked(r.start)..map_byte_to_masked(r.end));
+            let selection = if focused {
+                state
+                    .selection()
+                    .map(|r| map_byte_to_masked(r.start)..map_byte_to_masked(r.end))
+            } else {
+                None
+            };
+            let marked = if focused {
+                state
+                    .marked_range()
+                    .map(|r| map_byte_to_masked(r.start)..map_byte_to_masked(r.end))
+            } else {
+                None
+            };
             let caret_pos = if focused && selection.is_none() {
                 Some(map_byte_to_masked(state.cursor()))
             } else {
@@ -1120,7 +1141,8 @@ impl TextInput {
                     kind: DslTokenKind::Plain,
                 }]
             };
-            let selection = state.selection();
+            let selection = if focused { state.selection() } else { None };
+            let marked = if focused { state.marked_range() } else { None };
             let caret_pos = if focused && selection.is_none() {
                 Some(state.cursor())
             } else {
@@ -1130,7 +1152,7 @@ impl TextInput {
                 state.text(),
                 &spans,
                 selection,
-                state.marked_range(),
+                marked,
                 caret_pos,
                 scroll_offset_x,
                 theme,

@@ -4,8 +4,8 @@ use crate::components::ui::{AppButton, ButtonVariant, IconButton, PopoverContain
 use crate::theme::{ui_rem, GpuiTheme};
 use crate::views::TITLEBAR_HEIGHT;
 use gpui::{
-    div, px, AnyElement, App, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -253,7 +253,6 @@ pub fn render_source_switcher_empty_popup(
                 .child(
                     div()
                         .text_size(ui_rem(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text.accent)
                         .child("Containers"),
                 ),
@@ -262,7 +261,7 @@ pub fn render_source_switcher_empty_popup(
             div()
                 .px(px(6.0))
                 .py(px(6.0))
-                .text_size(ui_rem(11.5))
+                .text_size(ui_rem(12.0))
                 .text_color(theme.text.muted)
                 .child("No active Docker container session"),
         );
@@ -356,7 +355,6 @@ pub fn render_source_switcher_popup_interactive(
                     .child(
                         div()
                             .text_size(ui_rem(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text.accent)
                             .child("Containers"),
                     ),
@@ -373,7 +371,7 @@ pub fn render_source_switcher_popup_interactive(
                 .bg(theme.status.error_bg)
                 .border_1()
                 .border_color(theme.status.error)
-                .text_size(ui_rem(11.0))
+                .text_size(ui_rem(12.0))
                 .text_color(theme.status.error)
                 .child(err_msg.clone()),
         );
@@ -384,7 +382,7 @@ pub fn render_source_switcher_popup_interactive(
             div()
                 .px(px(6.0))
                 .py(px(6.0))
-                .text_size(ui_rem(11.5))
+                .text_size(ui_rem(12.0))
                 .text_color(theme.text.muted)
                 .child("Scanning containers..."),
         );
@@ -402,8 +400,7 @@ pub fn render_source_switcher_popup_interactive(
             list = list.child(
                 div()
                     .px(px(4.0))
-                    .text_size(ui_rem(10.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(ui_rem(12.0))
                     .text_color(theme.text.muted)
                     .child("This Window"),
             );
@@ -510,8 +507,7 @@ pub fn render_source_switcher_popup_interactive(
                 list = list.child(
                     div()
                         .px(px(4.0))
-                        .text_size(ui_rem(10.5))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(ui_rem(12.0))
                         .text_color(theme.text.muted)
                         .child("Available Containers"),
                 );
@@ -544,7 +540,7 @@ pub fn render_source_switcher_popup_interactive(
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(ui_rem(10.0))
+                                .text_size(ui_rem(12.0))
                                 .text_color(theme.text.muted)
                                 .child(c.status.clone()),
                         );
@@ -571,7 +567,7 @@ pub fn render_source_switcher_popup_interactive(
                 div()
                     .px(px(6.0))
                     .py(px(6.0))
-                    .text_size(ui_rem(11.5))
+                    .text_size(ui_rem(12.0))
                     .text_color(theme.text.muted)
                     .child("No other project containers found"),
             );
@@ -582,7 +578,7 @@ pub fn render_source_switcher_popup_interactive(
                 div()
                     .px(px(6.0))
                     .py(px(3.0))
-                    .text_size(ui_rem(10.5))
+                    .text_size(ui_rem(12.0))
                     .text_color(theme.text.muted)
                     .child("Scanning running containers..."),
             );

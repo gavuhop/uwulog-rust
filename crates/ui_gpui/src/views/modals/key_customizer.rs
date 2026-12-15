@@ -8,8 +8,8 @@ use crate::components::ui::{
 };
 use crate::theme::{ui_rem, GpuiTheme};
 use gpui::{
-    div, px, AnyElement, App, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, Window,
 };
 use std::rc::Rc;
 use uwu_core_keymap::{KeyAction, KeyContext, KeymapManager, Keystroke};
@@ -200,8 +200,7 @@ pub fn render_key_customizer_popup_interactive(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .text_size(ui_rem(13.0))
-        .font_weight(FontWeight::MEDIUM)
+        .text_size(ui_rem(14.0))
         .text_color(capture_color)
         .child(capture_text);
 
@@ -333,13 +332,12 @@ pub fn render_key_customizer_popup_interactive(
                 .child(
                     div()
                         .text_size(ui_rem(14.0))
-                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text.primary)
                         .child(humanize_action_name(&customizer.action)),
                 )
                 .child(
                     div()
-                        .text_size(ui_rem(11.5))
+                        .text_size(ui_rem(12.0))
                         .text_color(theme.text.muted)
                         .child(customizer.action.description()),
                 ),
@@ -353,7 +351,6 @@ pub fn render_key_customizer_popup_interactive(
                 .child(
                     div()
                         .text_size(ui_rem(12.0))
-                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text.primary)
                         .child("Edit Keystroke"),
                 )
@@ -413,7 +410,7 @@ pub fn render_key_customizer_popup_interactive(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(ui_rem(11.0))
+                            .text_size(ui_rem(12.0))
                             .text_color(theme.status.warning)
                             .child(summary),
                     ),
@@ -450,7 +447,6 @@ pub fn render_key_customizer_popup_interactive(
         .child(
             div()
                 .text_size(ui_rem(12.0))
-                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text.primary)
                 .child("Edit Context"),
         )
@@ -464,7 +460,7 @@ pub fn render_key_customizer_popup_interactive(
     if let Some(ref err) = syntax_err {
         ctx_section = ctx_section.child(
             div()
-                .text_size(ui_rem(11.0))
+                .text_size(ui_rem(12.0))
                 .text_color(theme.status.error)
                 .child(format!("Syntax error: {err}")),
         );
@@ -478,7 +474,7 @@ pub fn render_key_customizer_popup_interactive(
         if !is_known {
             ctx_section = ctx_section.child(
                 div()
-                    .text_size(ui_rem(11.0))
+                    .text_size(ui_rem(12.0))
                     .text_color(theme.status.warning)
                     .child("Custom context: won't trigger until a view registers this tag."),
             );

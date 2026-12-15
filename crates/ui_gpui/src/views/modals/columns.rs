@@ -5,11 +5,10 @@ use crate::components::ui::{
     AppButton, ButtonVariant, IconButton, ModalContainer, TextInput, TextInputPaintHandler,
     TextInputState,
 };
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
-    canvas, div, px, transparent_black, AnyElement, App, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window,
+    canvas, div, px, transparent_black, AnyElement, App, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -190,8 +189,7 @@ pub fn render_columns_modal_interactive(
     // 2. Quick Show All / Hide All controls + Master Toggle header row
     let mut show_all_btn = AppButton::new("columns-modal-show-all")
         .label("Show All")
-        .small()
-        .bordered();
+        .small();
     if let Some(ref cb) = callbacks.on_set_filtered_visibility {
         let cb = Rc::clone(cb);
         show_all_btn = show_all_btn.on_click(move |_, window, cx| {
@@ -202,8 +200,7 @@ pub fn render_columns_modal_interactive(
 
     let mut hide_all_btn = AppButton::new("columns-modal-hide-all")
         .label("Hide All")
-        .small()
-        .bordered();
+        .small();
     if let Some(ref cb) = callbacks.on_set_filtered_visibility {
         let cb = Rc::clone(cb);
         hide_all_btn = hide_all_btn.on_click(move |_, window, cx| {
@@ -228,7 +225,7 @@ pub fn render_columns_modal_interactive(
         )
         .child(
             div()
-                .text_size(ui_rem(11.0))
+                .text_ui_sm()
                 .text_color(theme.status.info)
                 .child(if has_filter {
                     format!("{visible_matching}/{matching_count} filtered ({total_visible} total)")
@@ -291,26 +288,18 @@ pub fn render_columns_modal_interactive(
         .px(px(8.0))
         .rounded(px(4.0))
         .bg(theme.surfaces.surface0)
-        .border_1()
-        .border_color(theme.surfaces.surface1)
         .flex()
         .items_center()
         .gap(px(8.0))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
-        .child(
-            gpui_svg(IconName::GripVertical)
-                .size(ui_rem(12.0))
-                .text_color(theme.text.muted)
-                .flex_shrink_0(),
-        )
+        .child(div().w(px(18.0)).flex_shrink_0())
         .child(master_checkbox)
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(ui_rem(12.0))
-                .font_weight(FontWeight::MEDIUM)
+                .text_ui()
                 .text_color(if all_matching_visible || is_partial {
                     theme.text.primary
                 } else {
@@ -361,12 +350,12 @@ pub fn render_columns_modal_interactive(
             let row_bg = if is_dragged {
                 theme.log.row_selected
             } else {
-                theme.surfaces.base
+                transparent_black()
             };
             let row_border = if is_dragged {
                 theme.text.accent
             } else {
-                theme.surfaces.surface0
+                transparent_black()
             };
 
             // Drag grip handle: handles mouse down for live pointer drag-reorder WITHOUT hijacking row clicks
@@ -425,7 +414,7 @@ pub fn render_columns_modal_interactive(
                 });
 
             let status_badge = div()
-                .text_size(ui_rem(11.0))
+                .text_ui_sm()
                 .text_color(if col.visible {
                     theme.status.info
                 } else {
@@ -512,7 +501,8 @@ pub fn render_columns_modal_interactive(
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(ui_rem(12.0))
+                                .text_ui()
+                                .font_buffer()
                                 .text_color(if col.visible {
                                     theme.text.primary
                                 } else {

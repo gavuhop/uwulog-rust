@@ -340,7 +340,7 @@ fn stage1_welcome_view_provides_quick_actions_and_recent_workspaces() {
     );
     assert!(quick
         .iter()
-        .any(|h| matches!(h.action, AppAction::OpenLaunchModal)));
+        .any(|h| matches!(h.action, AppAction::OpenLocalFolder)));
     assert!(quick
         .iter()
         .any(|h| matches!(h.action, AppAction::OpenRemoteServersModal)));

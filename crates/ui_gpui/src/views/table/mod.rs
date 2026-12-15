@@ -5,7 +5,7 @@ pub mod cell;
 pub mod context_menu;
 pub mod header;
 
-use crate::components::ui::{AppButton, ButtonVariant, IconButton, TabButton};
+use crate::components::ui::{AppButton, ButtonVariant, IconButton};
 use crate::theme::{ui_rem, GpuiTheme};
 use crate::GpuiShellRoot;
 use autoscroll::{render_autoscroll_anchor_with_direction, AutoScrollDirection, AutoScrollState};
@@ -17,7 +17,7 @@ use gpui::{
 };
 use header::{
     clamp_column_width, render_drag_ghost, render_table_header_interactive,
-    total_visible_columns_width, TableHeaderCallbacks,
+    resolve_effective_columns, total_visible_columns_width, TableHeaderCallbacks,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -28,7 +28,7 @@ use uwu_ui_core::actions::AppAction;
 use uwu_ui_core::session::{GuiSession, StreamSummary};
 use uwu_ui_core::state::{ActiveTab, ColumnItem, ScrollAlign};
 
-pub const TABLE_ROW_HEIGHT: f32 = 22.0;
+pub const TABLE_ROW_HEIGHT: f32 = 24.0;
 pub const MIN_SCROLLBAR_THUMB_SIZE: f32 = 24.0;
 pub const SCROLLBAR_THICKNESS: f32 = 8.0;
 pub const TABLE_TAB_BAR_HEIGHT: f32 = 26.0;
@@ -340,9 +340,9 @@ fn render_stream_tab_bar(
     theme: &GpuiTheme,
     on_action: Option<&TableActionCallback>,
 ) -> Option<AnyElement> {
-    let is_filtering = !session.view.search.query.trim().is_empty();
-    let has_raw = session.view.has_raw_tab();
-    if !is_filtering && !has_raw && tab == ActiveTab::Filtered {
+    // Filtered / Raw stream switching lives in the top Header bar (matching egui).
+    // Only show a slim contextual action strip when inspecting the Raw Stream snapshot.
+    if tab != ActiveTab::Unfiltered {
         return None;
     }
 
@@ -351,7 +351,7 @@ fn render_stream_tab_bar(
         .w_full()
         .h(px(TABLE_TAB_BAR_HEIGHT))
         .flex_shrink_0()
-        .px(px(8.0))
+        .px(px(10.0))
         .bg(theme.surfaces.crust)
         .border_b_1()
         .border_color(theme.borders.border_subtle)
@@ -360,31 +360,41 @@ fn render_stream_tab_bar(
         .justify_between()
         .gap(px(6.0));
 
-    let mut left_tabs = div().flex().items_center().gap(px(4.0));
+    let left_label = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(ui_rem(12.0))
+        .text_color(theme.text.muted)
+        .child("Viewing Raw Stream context");
 
-    let mut filtered_tab = TabButton::new(
-        "table-tab-filtered",
-        if is_filtering { "Filtered" } else { "Main" },
-        tab == ActiveTab::Filtered,
-    );
+    let mut right_actions = div().flex().items_center().gap(px(4.0));
+    let mut refresh_btn = AppButton::new("table-raw-refresh-btn")
+        .label("Refresh")
+        .icon(IconName::Restart)
+        .small()
+        .variant(ButtonVariant::Ghost);
     if let Some(cb) = on_action {
         let cb = Rc::clone(cb);
-        filtered_tab = filtered_tab.on_click(move |_, window, cx| {
-            cb(AppAction::SwitchTab(ActiveTab::Filtered), window, cx);
+        refresh_btn = refresh_btn.on_click(move |_, window, cx| {
+            cb(AppAction::RefreshUnfilteredSnapshot, window, cx);
         });
     }
-    left_tabs = left_tabs.child(filtered_tab.render(theme));
+    right_actions = right_actions.child(refresh_btn.render(theme));
 
-    let mut raw_tab = TabButton::new("table-tab-raw", "Raw Stream", tab == ActiveTab::Unfiltered);
+    let mut focus_main_btn = AppButton::new("table-raw-focus-main-btn")
+        .label("Clear Filter & Focus")
+        .small()
+        .variant(ButtonVariant::Default);
     if let Some(cb) = on_action {
         let cb = Rc::clone(cb);
-        raw_tab = raw_tab.on_click(move |_, window, cx| {
-            cb(AppAction::SwitchTab(ActiveTab::Unfiltered), window, cx);
+        focus_main_btn = focus_main_btn.on_click(move |_, window, cx| {
+            cb(AppAction::FocusInMainAndClearFilter, window, cx);
         });
     }
-    left_tabs = left_tabs.child(raw_tab.render(theme));
+    right_actions = right_actions.child(focus_main_btn.render(theme));
 
-    if has_raw {
+    if session.view.has_raw_tab() {
         let mut close_raw = IconButton::new("table-tab-close-raw", IconName::Close)
             .size(18.0)
             .variant(ButtonVariant::Ghost);
@@ -394,38 +404,10 @@ fn render_stream_tab_bar(
                 cb(AppAction::CloseUnfilteredStream, window, cx);
             });
         }
-        left_tabs = left_tabs.child(close_raw.render(theme));
+        right_actions = right_actions.child(close_raw.render(theme));
     }
 
-    let mut right_actions = div().flex().items_center().gap(px(4.0));
-    if tab == ActiveTab::Unfiltered {
-        let mut refresh_btn = AppButton::new("table-raw-refresh-btn")
-            .label("Refresh")
-            .icon(IconName::Restart)
-            .small()
-            .variant(ButtonVariant::Ghost);
-        if let Some(cb) = on_action {
-            let cb = Rc::clone(cb);
-            refresh_btn = refresh_btn.on_click(move |_, window, cx| {
-                cb(AppAction::RefreshUnfilteredSnapshot, window, cx);
-            });
-        }
-        right_actions = right_actions.child(refresh_btn.render(theme));
-
-        let mut focus_main_btn = AppButton::new("table-raw-focus-main-btn")
-            .label("Clear Filter & Focus")
-            .small()
-            .variant(ButtonVariant::Outline);
-        if let Some(cb) = on_action {
-            let cb = Rc::clone(cb);
-            focus_main_btn = focus_main_btn.on_click(move |_, window, cx| {
-                cb(AppAction::FocusInMainAndClearFilter, window, cx);
-            });
-        }
-        right_actions = right_actions.child(focus_main_btn.render(theme));
-    }
-
-    bar = bar.child(left_tabs).child(right_actions);
+    bar = bar.child(left_label).child(right_actions);
     Some(bar.into_any_element())
 }
 
@@ -681,6 +663,8 @@ pub fn render_log_table(session: &GuiSession, tab: ActiveTab, theme: &GpuiTheme)
     let stream = session.view.stream(tab);
     let logs = &stream.cached_logs;
     let row_count = logs.len();
+    let sample_ts = logs.first().map(|e| e.timestamp.as_str());
+    let visible_cols = resolve_effective_columns(&visible_cols, sample_ts, 1280.0);
     let tab_state = session.view.tab_or_main(tab);
     let h_scroll = tab_state.hscroll_offset.max(0.0);
     let total_w = total_visible_columns_width(&visible_cols);
@@ -824,13 +808,16 @@ pub fn render_log_table_live(
 
     let stream = session.view.stream(tab);
     let row_count = stream.cached_logs.len();
+    let (fallback_vw, fallback_vh) = viewport_size.unwrap_or((1024.0, 600.0));
+    let viewport_w = viewport_size
+        .map(|(vw, _)| vw)
+        .unwrap_or_else(|| scroll_state.viewport_width_px(fallback_vw));
+    let viewport_h = scroll_state.viewport_height_px((fallback_vh - 96.0).max(100.0));
+    let sample_ts = stream.cached_logs.first().map(|e| e.timestamp.as_str());
+    let visible_cols = resolve_effective_columns(&visible_cols, sample_ts, viewport_w);
     let total_w = total_visible_columns_width(&visible_cols);
     let h_scroll = scroll_state.h_scroll_offset.max(0.0);
     let is_raw_tab = tab == ActiveTab::Unfiltered;
-
-    let (fallback_vw, fallback_vh) = viewport_size.unwrap_or((1024.0, 600.0));
-    let viewport_w = scroll_state.viewport_width_px(fallback_vw);
-    let viewport_h = scroll_state.viewport_height_px((fallback_vh - 96.0).max(100.0));
     let content_h = row_count as f32 * TABLE_ROW_HEIGHT;
     let v_offset = scroll_state.vertical_offset_px();
 

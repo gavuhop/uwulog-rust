@@ -1570,6 +1570,19 @@
       "conformance_test": "crates/ui_conformance/tests/stage4_detail_and_switchers.rs"
     },
     {
+      "id": "app_action::OpenLocalFolder",
+      "category": "app_action",
+      "name": "OpenLocalFolder",
+      "egui_source": "crates/ui_core/src/actions.rs",
+      "stage": 1,
+      "status": "verified",
+      "gpui_target": "crates/ui_gpui/src/shell.rs",
+      "logic_test": null,
+      "ux_test": null,
+      "visual_case": null,
+      "conformance_test": "crates/ui_conformance/tests/stage1_shell_and_primitives.rs"
+    },
+    {
       "id": "app_action::OpenWorkspace",
       "category": "app_action",
       "name": "OpenWorkspace",

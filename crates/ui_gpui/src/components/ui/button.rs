@@ -1,9 +1,9 @@
 //! Pure GPUI Button primitives (`AppButton`, `IconButton`, `TabButton`).
 
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
-    div, transparent_black, AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, transparent_black, AnyElement, App, ClickEvent, Hsla, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use uwu_icons::{gpui_svg, IconName};
 
@@ -209,9 +209,9 @@ impl AppButton {
     pub fn render(self, theme: &GpuiTheme) -> AnyElement {
         let height = self.height();
         let (font_size, padding_x, radius, icon_size) = if self.small {
-            (11.0, 6.0, 3.0, 12.0)
+            (12.0, 7.0, 4.0, 12.0)
         } else {
-            (12.0, 8.0, 4.0, 14.0)
+            (14.0, 10.0, 4.0, 14.0)
         };
         let (bg, fg, border, hover_bg, hover_fg) =
             resolve_variant_colors(self.variant, self.bordered, theme);
@@ -232,6 +232,7 @@ impl AppButton {
             .bg(bg)
             .text_color(fg)
             .text_size(ui_rem(font_size))
+            .ui_label_line_height()
             .cursor_pointer()
             .hover(move |style| style.bg(hover_bg).text_color(hover_fg));
 
@@ -245,7 +246,15 @@ impl AppButton {
             el = el.w_full();
         }
         if border.a > 0.0 {
-            el = el.border_1().border_color(border);
+            let rendered_border = match self.variant {
+                ButtonVariant::Selected | ButtonVariant::Success | ButtonVariant::Danger
+                    if !self.bordered =>
+                {
+                    border.opacity(0.45)
+                }
+                _ => border,
+            };
+            el = el.border_1().border_color(rendered_border);
         }
         if let Some(handler) = self.on_click {
             el = el.on_click(handler);
@@ -351,7 +360,13 @@ impl IconButton {
             .hover(move |style| style.bg(hover_bg).text_color(hover_fg));
 
         if border.a > 0.0 {
-            el = el.border_1().border_color(border);
+            let rendered_border = match effective_variant {
+                ButtonVariant::Selected | ButtonVariant::Success | ButtonVariant::Danger => {
+                    border.opacity(0.45)
+                }
+                _ => border,
+            };
+            el = el.border_1().border_color(rendered_border);
         }
         if let Some(handler) = self.on_click {
             el = el.on_click(handler);
@@ -422,7 +437,7 @@ impl TabButton {
             (
                 theme.surfaces.surface1,
                 theme.text.primary,
-                theme.borders.border_focused,
+                theme.borders.border_subtle,
             )
         } else if !self.enabled {
             (
@@ -452,13 +467,11 @@ impl TabButton {
             .gap(ui_rem(6.0))
             .bg(bg)
             .text_color(fg)
-            .text_size(ui_rem(12.0));
+            .text_ui_sm()
+            .ui_label_line_height();
 
         if self.active {
-            el = el
-                .font_weight(FontWeight::MEDIUM)
-                .border_1()
-                .border_color(border);
+            el = el.border_1().border_color(border);
         }
         if self.enabled {
             el = el
@@ -479,7 +492,7 @@ impl TabButton {
                     .rounded(ui_rem(3.0))
                     .bg(theme.surfaces.surface0)
                     .text_color(theme.text.muted)
-                    .text_size(ui_rem(10.0))
+                    .text_ui_sm()
                     .child(uwu_ui_core::theme::format_number(count)),
             );
         }

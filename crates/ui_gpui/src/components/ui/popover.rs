@@ -141,8 +141,9 @@ impl PopoverContainer {
             .bg(theme.surfaces.mantle)
             .border_1()
             .border_color(theme.borders.border)
-            .rounded(px(6.0))
-            .p(px(8.0))
+            .rounded(px(8.0))
+            .shadow_lg()
+            .p(px(6.0))
             .text_color(theme.text.primary)
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
