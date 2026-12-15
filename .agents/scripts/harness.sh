@@ -33,6 +33,13 @@ Architecture, Convention & Quality Gates:
   self-test                                       Run Python stdlib self-tests for .agents/ harness
   bench-quick                                     Run quick performance profiler
   verify                                          Full gate: check-arch + fmt + clippy + tests
+
+GPUI Migration Governance & Anti-Cheat Gates:
+  migration-status [--json]                       Show GPUI migration stage & parity completion
+  migration-manifest [--write|--check-drift]      Generate or check parity_manifest.json against egui
+  migration-anticheat [--target path] [--json]    Static anti-cheat scan (stubs, wildcards, raw colors)
+  verify-migration <stage> [flags...]             External Stage N gate (--run-tests, --red-check, --json)
+  migration-seal <stage>                          Enable repo-state Seal Lock for Stage N (unseal is manual)
 EOF
 }
 
@@ -53,13 +60,16 @@ run_test_tier() {
             cargo test -p uwu-core-engine
             ;;
         3)
-            echo "[harness] Testing Tier 3 (Workspace & Keymap)..."
-            cargo test -p uwu-core-workspace --features uwu-icons/egui
-            cargo test -p uwu-core-keymap
+            echo "[harness] Testing Tier 3 (Workspace, Keymap & Shared UI Core)..."
+            cargo test -p uwu-core-workspace
+            cargo test -p uwu-core-keymap --all-features
+            if [[ -f "crates/ui_core/Cargo.toml" ]]; then
+                cargo test -p uwu-ui-core
+            fi
             ;;
         4)
             echo "[harness] Testing Tier 4 (Presentation & Binaries)..."
-            cargo test -p uwu-ui-gui -p uwu-cli-agent -p uwu-cli
+            cargo test -p uwu-ui-gpui -p uwu-ui-conformance -p uwu-cli-agent -p uwu-cli
             cargo check -p uwu-benchmarks --benches --bins
             ;;
         all)
@@ -122,7 +132,7 @@ run_test_changed() {
         cargo test -p uwu-icons --all-features
     fi
     if [[ "$run_workspace" == "1" ]]; then
-        cargo test -p uwu-core-workspace --features uwu-icons/egui
+        cargo test -p uwu-core-workspace
     fi
     if [[ "$run_bench" == "1" ]]; then
         cargo check -p uwu-benchmarks --benches --bins
@@ -176,6 +186,33 @@ case "$CMD" in
     self-test)
         echo "[harness] Running .agents/ harness self-test suite..."
         python3 -m unittest discover -s "$SCRIPT_DIR" -p "test_*.py" -v
+        ;;
+    migration-status)
+        python3 "$SCRIPT_DIR/verify_migration.py" status "$@"
+        ;;
+    migration-manifest)
+        python3 "$SCRIPT_DIR/verify_migration.py" generate-manifest "$@"
+        ;;
+    migration-anticheat)
+        python3 "$SCRIPT_DIR/verify_migration.py" scan-anticheat "$@"
+        ;;
+    verify-migration)
+        if [[ $# -lt 1 ]]; then
+            echo "Usage: ./.agents/scripts/harness.sh verify-migration <stage> [--run-tests] [--red-check] [--json]" >&2
+            exit 1
+        fi
+        STAGE_ARG="$1"
+        shift
+        python3 "$SCRIPT_DIR/verify_migration.py" verify-stage "$STAGE_ARG" "$@"
+        ;;
+    migration-seal)
+        if [[ $# -lt 1 ]]; then
+            echo "Usage: ./.agents/scripts/harness.sh migration-seal <stage> [--coordinator-pane]" >&2
+            exit 1
+        fi
+        STAGE_ARG="$1"
+        shift
+        python3 "$SCRIPT_DIR/verify_migration.py" seal --stage "$STAGE_ARG" "$@"
         ;;
     bench-quick)
         bash "$REPO_ROOT/.agents/skills/uwu-benchmark/scripts/run_bench.sh" -m quick "$@"

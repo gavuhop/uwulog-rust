@@ -20,24 +20,27 @@ Tài liệu hướng dẫn vận hành trọn bộ hệ sinh thái AI Agent bên
 ├── scripts/
 │   ├── ast_index.py                     # Bộ trích xuất Tree / AST Skeleton / Symbol / Hotspots / Fields / Keymap / Affected
 │   ├── verify_arch_and_conv.py          # Kiểm chứng 5-Tier DAG, Expr/Icon parity, SSOT & Diff-Aware Conventions
-│   ├── test_harness.py                  # Bộ unittest stdlib tự kiểm chứng hooks, AST, verify & MCP (< 1s)
+│   ├── verify_migration.py              # Kiểm chứng GPUI Migration: status, parity manifest, AST anti-cheat, stage gate, seal
+│   ├── test_harness.py                  # Bộ unittest stdlib tự kiểm chứng hooks, AST, verify, migration & MCP (< 1s)
 │   ├── harness.sh                       # CLI Harness thống nhất (Linux/macOS/WSL/Git Bash)
 │   └── hooks/
 │       ├── session_start.py             # Bơm git branch & dirty count khi bắt đầu phiên (cross-platform)
-│       ├── pre_command_guard.py         # Chặn lệnh shell phá hủy
-│       ├── pre_write_guard.py           # Chặn ghi file plan.md vào git repo (bắt dùng Artifact Plan)
+│       ├── pre_command_guard.py         # Chặn lệnh shell phá hủy + lệnh ghi đè/unseal vùng GPUI Seal Lock
+│       ├── pre_write_guard.py           # Chặn ghi plan.md vào repo + chặn write_file/edit_file vào vùng GPUI Seal Lock
 │       └── stop_arch_gate.py            # Tự chạy check-arch trước khi dừng nếu có file Rust/Cargo/SVG thay đổi
-├── skills/                              # 7 Skills chuyên biệt (Progressive Disclosure)
+├── skills/                              # 8 Skills chuyên biệt (Progressive Disclosure)
 │   ├── uwu-benchmark/
 │   ├── uwu-dag-architecture/
 │   ├── uwu-feature-discovery/           # Hỏi đáp làm rõ yêu cầu, Deep-Dive & chốt Artifact Plan trước khi code
 │   ├── uwu-filter-arrow-dev/
+│   ├── uwu-gpui-migration/              # Quy trình migrate thuần GPUI, Seal Lock, 4 tầng kiểm thử & vòng lặp tự sửa
 │   ├── uwu-gui-component-dev/
 │   ├── uwu-release-packaging/
 │   └── uwu-remote-agent-debug/
-└── workflows/                           # 2 kịch bản điều phối đa tác tử (`run_workflow`)
+└── workflows/                           # 3 kịch bản điều phối đa tác tử (`run_workflow`)
     ├── feature_delivery_pipeline.py
-    └── bug_investigation_flow.py
+    ├── bug_investigation_flow.py
+    └── gpui_migration_stage.py          # Vòng lặp khép kín Coder <-> External Harness <-> Independent Auditor (5 Circuit Breakers)
 ```
 
 ---
@@ -79,8 +82,8 @@ Thay vì đọc toàn bộ các file `.rs` lớn (tốn hàng nghìn token), Age
 - **MCP Tools** ([uwu_mcp_server.py](../plugins/uwu-dev-kit/uwu_mcp_server.py)): `uwu_tree_map`, `uwu_ast_skeleton`, `uwu_find_symbol`, `uwu_ast_hotspots`, `uwu_inspect_dag_and_conv`, `uwu_standard_fields_info`, `uwu_keymap_lookup`, `uwu_run_harness`.
 - **Hooks** ([hooks.json](../hooks.json)):
   - `uwu-session-context` (`SessionStart`, `enabled: true`): `session_start.py` (Python thuần cross-platform) báo nhánh Git, số file thay đổi và nhắc dùng Harness/MCP.
-  - `uwu-command-guard` (`PreToolUse` on `run_command`, `enabled: true`): Chặn `git reset --hard`, `git clean -fd`, `git push --force`, `rm -rf` vào thư mục gốc/quan trọng, `cargo publish`.
-  - `uwu-write-guard` (`PreToolUse` on `write_file`, `enabled: true`): Chặn ghi file plan (`plan.md`, `implementation_plan.md`, `*_plan.md`) vào trong git repo; đảm bảo plan chỉ lưu ở Artifact Plan.
+  - `uwu-command-guard` (`PreToolUse` on `run_command`, `enabled: true`): Chặn `git reset --hard`, `git clean -fd`, `git push --force`, `rm -rf` vào thư mục gốc/quan trọng, `cargo publish`, và khi GPUI Seal Lock bật sẽ chặn `unseal`, `generate-manifest --write`, hoặc lệnh shell ghi đè vào vùng sealed.
+  - `uwu-write-guard` (`PreToolUse` on `write_file` & `edit_file`, `enabled: true`): Chặn ghi file plan (`plan.md`, `implementation_plan.md`, `*_plan.md`) vào trong git repo; đồng thời chặn mọi `write_file`/`edit_file` vào `migration_oracle/`, `crates/ui_conformance/`, `crates/ui_gui/`, `.agents/scripts/`, `.agents/hooks.json` khi GPUI Seal Lock đang bật.
   - `uwu-stop-arch-gate` (`Stop`, `enabled: true`): Khi có thay đổi ở `crates/**/*.rs`, `Cargo.toml`, hoặc `assets/icons/*.svg`, tự chạy `verify_arch_and_conv.py` trước khi dừng turn; nếu lỗi DAG/parity/convention thì yêu cầu agent tự sửa trước khi kết thúc.
 - **Targeted Testing & Self-Test**:
   - `./.agents/scripts/harness.sh affected [--downstream] [--json]` và `test-changed [--downstream]`: Tự suy ra các crate bị chạm từ `git status` để chạy test mục tiêu.

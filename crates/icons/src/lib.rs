@@ -1,14 +1,11 @@
 use serde::{Deserialize, Serialize};
 
-#[cfg(feature = "egui")]
-pub mod component;
-#[cfg(feature = "egui")]
-pub mod vector;
+#[cfg(feature = "gpui")]
+pub mod gpui_assets;
+#[cfg(feature = "gpui")]
+pub use gpui_assets::{gpui_svg, UwuIconAssets};
 
-#[cfg(feature = "egui")]
-pub use component::{paint_icon, Icon, IconSize};
-#[cfg(feature = "egui")]
-pub use vector::{get_icon_shapes, VectorShape};
+include!(concat!(env!("OUT_DIR"), "/icon_svg_assets.rs"));
 
 /// All standardized in-app UI icons in uwulog-rust.
 ///
@@ -153,16 +150,17 @@ impl IconName {
         }
     }
 
-    /// Renders vector geometry of this icon directly onto `painter` inside `rect`.
+    /// Returns the raw compile-time embedded SVG bytes for this icon.
     #[inline]
-    pub fn paint(&self, painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
-        paint_icon(*self, painter, rect, color);
+    pub const fn svg_bytes(&self) -> &'static [u8] {
+        get_icon_svg_bytes(*self)
     }
 
-    /// Returns the static vector shape primitives for this icon.
+    /// Creates a `gpui::Svg` element for this icon (requires `feature = "gpui"`).
+    #[cfg(feature = "gpui")]
     #[inline]
-    pub fn vector_shapes(&self) -> &'static [VectorShape] {
-        get_icon_shapes(*self)
+    pub fn into_gpui_svg(&self) -> gpui::Svg {
+        gpui_svg(*self)
     }
 
     /// All registered icon variants.
@@ -271,23 +269,17 @@ mod tests {
     }
 
     #[test]
-    fn test_icon_sizes() {
-        assert_eq!(IconSize::Indicator.px(), 10.0);
-        assert_eq!(IconSize::XSmall.px(), 12.0);
-        assert_eq!(IconSize::Small.px(), 14.0);
-        assert_eq!(IconSize::Medium.px(), 16.0);
-        assert_eq!(IconSize::Large.px(), 20.0);
-        assert_eq!(IconSize::XLarge.px(), 24.0);
-        assert_eq!(IconSize::Custom(18.5).px(), 18.5);
-    }
-
-    #[test]
-    fn test_all_icon_variants_have_compiled_vector_shapes() {
+    fn test_all_icon_variants_have_embedded_svg_bytes() {
         for icon in IconName::ALL {
-            let shapes = icon.vector_shapes();
+            let bytes = icon.svg_bytes();
             assert!(
-                !shapes.is_empty(),
-                "Icon {icon:?} must have at least one compiled VectorShape"
+                !bytes.is_empty(),
+                "Icon {icon:?} must have non-empty embedded SVG bytes"
+            );
+            let svg = std::str::from_utf8(bytes).expect("icon SVG must be valid UTF-8");
+            assert!(
+                svg.contains("<svg"),
+                "Icon {icon:?} embedded bytes must be valid SVG markup"
             );
         }
     }

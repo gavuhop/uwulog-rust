@@ -65,7 +65,7 @@ case "$ARCH" in
 esac
 
 TARGET="${TARGET:-$DEFAULT_TARGET}"
-VERSION=$(grep -m 1 '^version = ' "$ROOT_DIR/crates/ui_gui/Cargo.toml" | cut -d '"' -f 2)
+VERSION=$(grep -m 1 '^version = ' "$ROOT_DIR/crates/ui_gpui/Cargo.toml" | cut -d '"' -f 2)
 VERSION="${VERSION:-0.1.0}"
 RELEASE="1"
 
@@ -146,6 +146,7 @@ Summary:        High-performance log viewer and workspace monitor
 License:        MIT
 URL:            https://github.com/gavuhop/uwulog-rust
 BuildArch:      $ARCH
+Requires:       vulkan-loader, wayland-libs-client, libxcb, libxkbcommon, libxkbcommon-x11, fontconfig
 
 %description
 A blazing-fast log viewer, live streaming monitor, and remote agent

@@ -59,7 +59,7 @@ case "$ARCH" in
     universal) ARCH="universal" ;;
 esac
 
-VERSION=$(grep -m 1 '^version = ' "$ROOT_DIR/crates/ui_gui/Cargo.toml" | cut -d '"' -f 2)
+VERSION=$(grep -m 1 '^version = ' "$ROOT_DIR/crates/ui_gpui/Cargo.toml" | cut -d '"' -f 2)
 VERSION="${VERSION:-0.1.0}"
 APP_BUNDLE="$DIST_DIR/UwuLog.app"
 OUTPUT_DMG="$DIST_DIR/UwuLog-v${VERSION}-macOS-${ARCH}.dmg"

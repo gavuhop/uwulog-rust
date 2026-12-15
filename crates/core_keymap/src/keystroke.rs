@@ -246,59 +246,57 @@ impl Keystroke {
         parts.join("+")
     }
 
-    // -----------------------------------------------------------------------
-    // egui integration
-    // -----------------------------------------------------------------------
-    #[cfg(feature = "egui")]
-    pub fn matches(&self, input: &egui::InputState) -> bool {
-        // egui-winit phát sinh Event::Copy thay vì Event::Key khi bấm Ctrl+C / Cmd+C
-        if self.key == Key::C
-            && (self.ctrl || self.mac_cmd)
-            && !self.alt
-            && !self.shift
-            && input.events.iter().any(|e| matches!(e, egui::Event::Copy))
-        {
-            return true;
-        }
+    // gpui integration
 
-        if let Some(egui_key) = self.key.to_egui() {
-            if !input.key_pressed(egui_key) {
-                return false;
-            }
-            self.matches_modifiers(&input.modifiers)
-        } else {
-            false
-        }
-    }
-
-    #[cfg(feature = "egui")]
-    pub fn matches_modifiers(&self, mods: &egui::Modifiers) -> bool {
-        let ctrl_match = if self.ctrl {
-            mods.ctrl || mods.command
-        } else {
-            !mods.ctrl && (!mods.command || self.mac_cmd)
-        };
-
-        let alt_match = self.alt == mods.alt;
-        let shift_match = self.shift == mods.shift;
-        let mac_match = if self.mac_cmd {
-            mods.mac_cmd || mods.command
-        } else {
-            !mods.mac_cmd
-        };
-
-        ctrl_match && alt_match && shift_match && mac_match
-    }
-
-    #[cfg(feature = "egui")]
-    pub fn to_egui_modifiers(&self) -> egui::Modifiers {
-        egui::Modifiers {
+    #[cfg(feature = "gpui")]
+    pub fn to_gpui_modifiers(&self) -> gpui::Modifiers {
+        gpui::Modifiers {
+            control: self.ctrl,
             alt: self.alt,
-            ctrl: self.ctrl,
             shift: self.shift,
-            mac_cmd: self.mac_cmd,
-            command: self.ctrl || self.mac_cmd,
+            platform: self.mac_cmd,
+            function: false,
         }
+    }
+
+    #[cfg(feature = "gpui")]
+    pub fn to_gpui_keystroke(&self) -> gpui::Keystroke {
+        gpui::Keystroke {
+            modifiers: self.to_gpui_modifiers(),
+            key: self.key.to_gpui_key().to_string(),
+            key_char: None,
+        }
+    }
+
+    #[cfg(feature = "gpui")]
+    pub fn from_gpui_keystroke(ks: &gpui::Keystroke) -> Option<Self> {
+        let key = Key::from_gpui_key(&ks.key)?;
+        Some(Self {
+            key,
+            ctrl: ks.modifiers.control,
+            alt: ks.modifiers.alt,
+            shift: ks.modifiers.shift,
+            mac_cmd: ks.modifiers.platform,
+        })
+    }
+
+    #[cfg(feature = "gpui")]
+    pub fn matches_gpui(&self, ks: &gpui::Keystroke) -> bool {
+        let Some(parsed) = Self::from_gpui_keystroke(ks) else {
+            return false;
+        };
+        if parsed.key != self.key {
+            return false;
+        }
+        let shift_match = if self.key == Key::Plus && !self.shift {
+            true
+        } else {
+            parsed.shift == self.shift
+        };
+        parsed.ctrl == self.ctrl
+            && parsed.alt == self.alt
+            && shift_match
+            && parsed.mac_cmd == self.mac_cmd
     }
 }
 

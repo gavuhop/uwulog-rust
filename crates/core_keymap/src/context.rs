@@ -162,6 +162,18 @@ impl KeyContext {
         ALL_BUILTIN_CONTEXTS.iter().any(|c| c == self)
     }
 
+    /// Trả về danh sách toàn bộ built-in contexts chuẩn của ứng dụng.
+    #[inline]
+    pub const fn all_builtins() -> &'static [KeyContext] {
+        ALL_BUILTIN_CONTEXTS
+    }
+
+    /// Tên context chuẩn hóa dùng cho `gpui::KeyContext` (Element `.key_context(...)`).
+    #[inline]
+    pub fn gpui_context_name(&self) -> &str {
+        self.as_str()
+    }
+
     /// Kiểm tra tính hợp lệ cú pháp của chuỗi Context:
     /// - Cho phép phân cách bởi `>` hoặc `::`
     /// - Từng phân đoạn không được rỗng (ví dụ: `A > > B`, `> A`, `A >` đều không hợp lệ)

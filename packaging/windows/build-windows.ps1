@@ -36,8 +36,8 @@ Write-Host " [UWU-LOG] Windows Packaging & Installer Builder" -ForegroundColor C
 Write-Host " Architecture: $Architecture (Host OS: $osArch)" -ForegroundColor Cyan
 Write-Host "========================================================" -ForegroundColor Cyan
 
-# 1. Read Version from crates/ui_gui/Cargo.toml
-$guiCargoPath = Join-Path $RootDir "crates\ui_gui\Cargo.toml"
+# 1. Read Version from crates/ui_gpui/Cargo.toml
+$guiCargoPath = Join-Path $RootDir "crates\ui_gpui\Cargo.toml"
 $versionMatch = Get-Content $guiCargoPath -ErrorAction SilentlyContinue | Select-String -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
 $version = if ($versionMatch) { $versionMatch.Matches.Groups[1].Value } else { "0.1.0" }
 

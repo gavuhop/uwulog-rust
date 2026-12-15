@@ -585,10 +585,8 @@ pub fn decode_utf16le_or_utf8(output: &[u8]) -> String {
         && output.len().is_multiple_of(2)
         && output.iter().skip(1).step_by(2).any(|&b| b == 0)
     {
-        let u16_vec: Vec<u16> = output
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
+        let (chunks, _) = output.as_chunks::<2>();
+        let u16_vec: Vec<u16> = chunks.iter().copied().map(u16::from_le_bytes).collect();
         String::from_utf16_lossy(&u16_vec)
     } else {
         String::from_utf8_lossy(output).to_string()

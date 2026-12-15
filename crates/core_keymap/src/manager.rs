@@ -687,81 +687,19 @@ impl KeymapManager {
         KeymapConfigFile(sections)
     }
 
-    // -----------------------------------------------------------------------
-    // egui methods
-    // -----------------------------------------------------------------------
-    #[cfg(feature = "egui")]
-    pub fn resolve_binding<'a>(
-        &'a self,
-        input: &egui::InputState,
-        active_context: impl std::borrow::Borrow<KeyContext>,
-    ) -> Option<(&'a KeyAction, &'a Keystroke)> {
-        // Fast-path: Nếu frame hiện tại không có bất kỳ phím hoặc sự kiện copy nào, thoát ngay lập tức!
-        // Giúp loại bỏ 99.9% chi phí CPU khi ứng dụng ở trạng thái idle/chỉ di chuột.
-        if !input.events.iter().any(|e| {
-            matches!(
-                e,
-                egui::Event::Key { pressed: true, .. } | egui::Event::Copy
-            )
-        }) {
-            return None;
-        }
+    // gpui methods
 
-        self.resolve_matching(active_context, |k| k.matches(input))
-    }
-
-    #[cfg(feature = "egui")]
-    pub fn resolve_action(
+    /// Phân giải `gpui::Keystroke` sang `KeyAction` theo cây Context Hierarchy 4 lớp.
+    #[cfg(feature = "gpui")]
+    pub fn resolve_gpui_keystroke(
         &self,
-        input: &egui::InputState,
+        keystroke: &gpui::Keystroke,
         active_context: impl std::borrow::Borrow<KeyContext>,
     ) -> Option<KeyAction> {
-        self.resolve_binding(input, active_context)
-            .map(|(act, _)| act.clone())
-    }
-
-    #[cfg(feature = "egui")]
-    pub fn process_input(
-        &self,
-        ctx: &egui::Context,
-        active_context: impl std::borrow::Borrow<KeyContext>,
-    ) -> Option<KeyAction> {
-        let active = active_context.borrow();
-        ctx.input(|input| self.resolve_action(input, active))
-    }
-
-    #[cfg(feature = "egui")]
-    pub fn consume_input_ctx(
-        &self,
-        ctx: &egui::Context,
-        active_context: impl std::borrow::Borrow<KeyContext>,
-    ) -> Option<KeyAction> {
-        let active = active_context.borrow();
-        let matched = ctx.input(|input| {
-            self.resolve_binding(input, active)
-                .map(|(act, ks)| (act.clone(), *ks))
-        });
-
-        if let Some((action, keystroke)) = matched {
-            if let Some(egui_key) = keystroke.key.to_egui() {
-                ctx.input_mut(|i| i.consume_key(keystroke.to_egui_modifiers(), egui_key));
-            }
-            if keystroke.key == Key::C && (keystroke.ctrl || keystroke.mac_cmd) {
-                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Copy)));
-            }
-            Some(action)
-        } else {
-            None
-        }
-    }
-
-    #[cfg(feature = "egui")]
-    pub fn consume_input(
-        &self,
-        ui: &mut egui::Ui,
-        active_context: impl std::borrow::Borrow<KeyContext>,
-    ) -> Option<KeyAction> {
-        self.consume_input_ctx(ui.ctx(), active_context)
+        self.resolve_matching(active_context.borrow(), |binding_ks| {
+            binding_ks.matches_gpui(keystroke)
+        })
+        .map(|(action, _)| action.clone())
     }
 }
 
@@ -843,20 +781,8 @@ mod tests {
         assert_eq!(manager.bindings().len(), initial_len);
     }
 
-    #[cfg(feature = "egui")]
     #[test]
-    fn test_idle_fast_path_egui() {
-        let manager = KeymapManager::new();
-
-        // Giả lập frame idle (không có sự kiện nhấn phím nào)
-        let input = egui::InputState::default();
-        let result = manager.resolve_binding(&input, KeyContext::Global);
-        assert!(result.is_none());
-    }
-
-    #[cfg(feature = "egui")]
-    #[test]
-    fn test_context_fall_through_egui() {
+    fn test_context_fall_through() {
         let manager = KeymapManager::new();
 
         // 1. Enter/Tab trong context Autocomplete -> ConfirmSelection (Tab được nạp sau nên ưu tiên tìm thấy trước)

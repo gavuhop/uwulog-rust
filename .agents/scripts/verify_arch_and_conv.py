@@ -50,6 +50,7 @@ ALLOWED_INTRA_TIER_EDGES: Dict[str, Set[str]] = {
     "uwu-core-protocol": {"uwu-core-schema"},
     "uwu-core-filter": {"uwu-core-schema", "uwu-core-util"},
     "uwu-driver-sources": {"uwu-driver-transport"},
+    "uwu-ui-core": {"uwu-core-workspace", "uwu-core-keymap"},
 }
 
 ALLOWED_COLUMN_BY_NAME_FNS = {
@@ -380,7 +381,7 @@ def check_invariants_and_conventions(repo_root: Path) -> Tuple[List[str], List[d
                             })
 
         # 4d. Scan std::thread::sleep in async/engine/ui code (outside tests)
-        if any(rel.startswith(p) for p in ("crates/core_engine/", "crates/driver_", "crates/ui_gui/")):
+        if any(rel.startswith(p) for p in ("crates/core_engine/", "crates/driver_", "crates/ui_gpui/")):
             for line_no, line_txt in enumerate(lines, start=1):
                 if in_test_block(line_no):
                     continue
