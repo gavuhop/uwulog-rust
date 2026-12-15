@@ -52,7 +52,7 @@ jobs:
   # 2. LINUX (x86_64 & aarch64)
   # ============================================================================
   build-linux:
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -60,9 +60,11 @@ jobs:
           - arch: x86_64
             deb_arch: amd64
             target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
           - arch: aarch64
             deb_arch: arm64
             target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -70,24 +72,16 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvulkan-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libasound2-dev libfontconfig1-dev libfreetype-dev dpkg-dev rpm
+          sudo apt-get install -y libvulkan-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libasound2-dev libfontconfig1-dev libfreetype-dev dpkg-dev rpm
 
       - name: Install Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install Cross (Precompiled binary for ARM64)
-        if: matrix.arch == 'aarch64'
-        uses: taiki-e/install-action@cross
-
       - name: Build Release Binaries
         run: |
-          if [ "${{ matrix.arch }}" = "aarch64" ]; then
-            cross build --release --target ${{ matrix.target }} --bin uwu-gui --bin uwu-agent --bin uwulog
-          else
-            cargo build --release --target ${{ matrix.target }} --bin uwu-gui --bin uwu-agent --bin uwulog
-          fi
+          cargo build --release --target ${{ matrix.target }} --bin uwu-gui --bin uwu-agent --bin uwulog
 
       - name: Package Linux (${{ matrix.arch }})
         run: |
