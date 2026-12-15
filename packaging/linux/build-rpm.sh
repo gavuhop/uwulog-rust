@@ -169,7 +169,7 @@ Summary:        High-performance log viewer and workspace monitor
 License:        MIT
 URL:            https://github.com/gavuhop/uwulog-rust
 BuildArch:      $ARCH
-Requires:       vulkan-loader, wayland-libs-client, libxcb, libxkbcommon, libxkbcommon-x11, fontconfig
+Requires:       vulkan-loader, libwayland-client, libxcb, libxkbcommon, libxkbcommon-x11, fontconfig
 
 %description
 A blazing-fast log viewer, live streaming monitor, and remote agent
