@@ -1,11 +1,13 @@
 //! Pure GPUI Autocomplete Popup component rendered below the header search bar.
 
-use crate::components::ui::PopoverContainer;
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::components::ui::{
+    Label, LabelColor, LabelSize, LineHeightStyle, ListItem, PopoverContainer,
+};
+use crate::theme::GpuiTheme;
 use crate::views::TITLEBAR_HEIGHT;
 use gpui::{
-    div, px, transparent_black, AnyElement, App, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
+    StatefulInteractiveElement, Styled, Window,
 };
 use std::rc::Rc;
 use uwu_ui_core::session::GuiSession;
@@ -14,12 +16,15 @@ use uwu_ui_core::state::{SuggestionItem, SuggestionKind};
 const DEFAULT_POPUP_ANCHOR_X: f32 = 220.0;
 const DEFAULT_POPUP_ANCHOR_Y: f32 = TITLEBAR_HEIGHT + 6.0;
 const DEFAULT_POPUP_WIDTH: f32 = 380.0;
-const ROW_HEIGHT: f32 = 26.0;
+const ROW_HEIGHT: f32 = 28.0;
 const MAX_KEY_LIST_HEIGHT: f32 = 280.0;
 
 /// Callback invoked when the user clicks an autocomplete suggestion row.
 pub type AutocompleteSelectCallback =
     Rc<dyn Fn(usize, SuggestionItem, &mut Window, &mut App) + 'static>;
+
+/// Callback invoked when the user hovers an autocomplete suggestion row (Zed Ghost List sync).
+pub type AutocompleteHoverCallback = Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>;
 
 /// Callback invoked when the user dismisses the autocomplete popup by clicking outside.
 pub type AutocompleteDismissCallback = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
@@ -51,17 +56,21 @@ impl AutocompletePopupModel {
 
 /// Renders the pure GPUI autocomplete dropdown popup when active in `session`.
 pub fn render_autocomplete_popup(session: &GuiSession, theme: &GpuiTheme) -> Option<AnyElement> {
-    render_autocomplete_popup_interactive(session, theme, None, None, None, None)
+    render_autocomplete_popup_interactive(session, theme, None, None, None, None, None, None)
 }
 
-/// Renders the interactive pure GPUI autocomplete popup with viewport clamping and click callbacks.
+/// Renders the interactive pure GPUI autocomplete popup with viewport clamping, hover sync,
+/// keyboard scroll tracking, and click callbacks.
+#[allow(clippy::too_many_arguments)]
 pub fn render_autocomplete_popup_interactive(
     session: &GuiSession,
     theme: &GpuiTheme,
     anchor: Option<(f32, f32, f32)>,
     viewport_size: Option<(f32, f32)>,
     on_select: Option<AutocompleteSelectCallback>,
+    on_hover: Option<AutocompleteHoverCallback>,
     on_dismiss: Option<AutocompleteDismissCallback>,
+    scroll_handle: Option<&ScrollHandle>,
 ) -> Option<AnyElement> {
     let model = AutocompletePopupModel::from_session(session);
     if !model.is_open || model.items.is_empty() {
@@ -94,47 +103,19 @@ pub fn render_autocomplete_popup_interactive(
         .id("autocomplete-popup-list")
         .w_full()
         .flex()
-        .flex_col()
-        .gap(px(2.0));
+        .flex_col();
 
     if !is_syntax && raw_height > MAX_KEY_LIST_HEIGHT {
         list = list
             .max_h(px(MAX_KEY_LIST_HEIGHT - 16.0))
             .overflow_y_scroll();
     }
-
-    let hover_bg = theme.log.row_hover;
-    let selected_bg = theme.log.row_selected;
+    if let Some(handle) = scroll_handle {
+        list = list.track_scroll(handle);
+    }
 
     for (idx, item) in model.items.into_iter().enumerate() {
         let is_selected = idx == model.selected_index;
-        let row_bg = if is_selected {
-            selected_bg
-        } else {
-            transparent_black()
-        };
-
-        let mut row = div()
-            .id(SharedString::from(format!("autocomplete-item-{idx}")))
-            .w_full()
-            .h(px(ROW_HEIGHT))
-            .px(px(8.0))
-            .rounded(px(4.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .bg(row_bg)
-            .cursor_pointer()
-            .hover(move |style| style.bg(if is_selected { selected_bg } else { hover_bg }));
-
-        if let Some(ref cb) = on_select {
-            let select_cb = Rc::clone(cb);
-            let item_clone = item.clone();
-            row = row.on_click(move |_, window, cx| {
-                select_cb(idx, item_clone.clone(), window, cx);
-            });
-        }
 
         let mut left = div()
             .flex_1()
@@ -146,35 +127,55 @@ pub fn render_autocomplete_popup_interactive(
 
         if !item.op_symbol.is_empty() {
             left = left.child(
-                div()
-                    .w(px(34.0))
-                    .flex_shrink_0()
-                    .text_size(ui_rem(12.0))
-                    .text_color(theme.text.accent)
-                    .child(item.op_symbol),
+                div().w(px(34.0)).flex_shrink_0().child(
+                    Label::new(item.op_symbol)
+                        .color(LabelColor::Accent)
+                        .line_height_style(LineHeightStyle::UiLabel)
+                        .single_line(),
+                ),
             );
         }
 
         left = left.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(ui_rem(12.0))
-                .text_color(theme.text.primary)
-                .child(item.action_name),
+            div().flex_1().min_w_0().child(
+                Label::new(item.action_name.clone())
+                    .color(LabelColor::Primary)
+                    .line_height_style(LineHeightStyle::UiLabel)
+                    .truncate(),
+            ),
         );
 
-        let right = div()
-            .flex_shrink_0()
-            .text_size(ui_rem(12.0))
-            .text_color(theme.text.muted)
-            .child(item.example_syntax);
+        let right = div().flex_shrink_0().child(
+            Label::new(item.example_syntax.clone())
+                .size(LabelSize::Small)
+                .color(LabelColor::Muted)
+                .line_height_style(LineHeightStyle::UiLabel)
+                .single_line(),
+        );
 
-        row = row.child(left).child(right);
-        list = list.child(row);
+        let mut row = ListItem::new(format!("autocomplete-item-{idx}"))
+            .selected(is_selected)
+            .gap(px(8.0))
+            .child(left)
+            .end_slot(right);
+
+        if let Some(ref cb) = on_select {
+            let select_cb = Rc::clone(cb);
+            let item_clone = item.clone();
+            row = row.on_click(move |_, window, cx| {
+                select_cb(idx, item_clone.clone(), window, cx);
+            });
+        }
+        if let Some(ref cb) = on_hover {
+            let hover_cb = Rc::clone(cb);
+            row = row.on_hover(move |hovered, window, cx| {
+                if *hovered {
+                    hover_cb(idx, window, cx);
+                }
+            });
+        }
+
+        list = list.child(row.render(theme));
     }
 
     let mut popover = PopoverContainer::new("search-autocomplete-popup", anchor_x, anchor_y)
@@ -241,7 +242,9 @@ mod tests {
             None,
             Some((800.0, 500.0)),
             None,
-            None
+            None,
+            None,
+            None,
         )
         .is_some());
     }

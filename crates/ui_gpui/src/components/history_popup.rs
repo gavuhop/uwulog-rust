@@ -1,12 +1,12 @@
 //! Pure GPUI Search History Popup component rendered below the header search bar.
 
-use crate::components::ui::{AppButton, ButtonVariant, PopoverContainer};
-use crate::theme::{ui_rem, GpuiTheme};
-use crate::views::TITLEBAR_HEIGHT;
-use gpui::{
-    div, px, transparent_black, AnyElement, App, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+use crate::components::ui::{
+    AppButton, ButtonVariant, Label, LabelColor, LabelSize, LineHeightStyle, ListItem,
+    PopoverContainer, ScrollableList,
 };
+use crate::theme::GpuiTheme;
+use crate::views::TITLEBAR_HEIGHT;
+use gpui::{div, px, AnyElement, App, IntoElement, ParentElement, Styled, Window};
 use std::rc::Rc;
 use uwu_icons::{gpui_svg, IconName};
 use uwu_ui_core::session::GuiSession;
@@ -14,7 +14,7 @@ use uwu_ui_core::session::GuiSession;
 const DEFAULT_POPUP_ANCHOR_X: f32 = 220.0;
 const DEFAULT_POPUP_ANCHOR_Y: f32 = TITLEBAR_HEIGHT + 6.0;
 const DEFAULT_POPUP_WIDTH: f32 = 380.0;
-const ROW_HEIGHT: f32 = 26.0;
+const ROW_HEIGHT: f32 = 28.0;
 
 /// Callback invoked when the user clicks a recorded search history entry.
 pub type HistorySelectCallback = Rc<dyn Fn(String, &mut Window, &mut App) + 'static>;
@@ -93,10 +93,10 @@ pub fn render_history_popup_interactive(
                         .flex_shrink_0(),
                 )
                 .child(
-                    div()
-                        .text_size(ui_rem(12.0))
-                        .text_color(theme.text.accent)
-                        .child("Search History"),
+                    Label::new("Search History")
+                        .color(LabelColor::Accent)
+                        .line_height_style(LineHeightStyle::UiLabel)
+                        .single_line(),
                 ),
         );
 
@@ -121,69 +121,43 @@ pub fn render_history_popup_interactive(
 
     if model.entries.is_empty() {
         body = body.child(
-            div()
-                .px(px(6.0))
-                .py(px(4.0))
-                .text_size(ui_rem(12.0))
-                .text_color(theme.text.muted)
-                .child("No search history yet."),
+            div().px(px(6.0)).py(px(4.0)).child(
+                Label::new("No search history yet.")
+                    .size(LabelSize::Small)
+                    .color(LabelColor::Muted),
+            ),
         );
     } else {
-        let hover_bg = theme.log.row_selected;
-        let mut list = div()
-            .id("history-popup-entries")
-            .w_full()
-            .max_h(px(260.0))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(2.0));
+        let mut list = ScrollableList::new("history-popup-entries", px(260.0));
 
         for (idx, entry) in model.entries.into_iter().enumerate() {
-            let mut row = div()
-                .id(SharedString::from(format!("history-entry-{idx}")))
-                .w_full()
-                .h(px(ROW_HEIGHT))
-                .px(px(8.0))
-                .rounded(px(4.0))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .bg(transparent_black())
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover_bg));
-
-            if let Some(ref cb) = on_select {
-                let select_cb = Rc::clone(cb);
-                let chosen = entry.clone();
-                row = row.on_click(move |_, window, cx| {
-                    select_cb(chosen.clone(), window, cx);
-                });
-            }
-
-            row = row
-                .child(
+            let mut row = ListItem::new(format!("history-entry-{idx}"))
+                .start_slot(
                     gpui_svg(IconName::MagnifyingGlass)
                         .size(px(12.0))
                         .text_color(theme.text.muted)
                         .flex_shrink_0(),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(ui_rem(12.0))
-                        .text_color(theme.text.primary)
-                        .child(entry),
+                    div().flex_1().min_w_0().child(
+                        Label::new(entry.clone())
+                            .color(LabelColor::Primary)
+                            .line_height_style(LineHeightStyle::UiLabel)
+                            .truncate(),
+                    ),
                 );
 
-            list = list.child(row);
+            if let Some(ref cb) = on_select {
+                let select_cb = Rc::clone(cb);
+                row = row.on_click(move |_, window, cx| {
+                    select_cb(entry.clone(), window, cx);
+                });
+            }
+
+            list = list.child(row.render(theme));
         }
 
-        body = body.child(list);
+        body = body.child(list.render());
     }
 
     let mut popover = PopoverContainer::new("search-history-popup", anchor_x, anchor_y)

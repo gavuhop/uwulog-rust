@@ -89,7 +89,11 @@ fn resolve_variant_colors(
         ButtonVariant::Selected => (
             theme.log.row_selected,
             theme.text.accent,
-            theme.borders.border_focused,
+            if bordered {
+                theme.borders.border_focused
+            } else {
+                transparent
+            },
             theme.surfaces.surface1,
             theme.text.accent,
         ),
@@ -232,7 +236,7 @@ impl AppButton {
     pub fn render_with_theme(self, theme: &GpuiTheme) -> AnyElement {
         let height = self.height();
         let (font_size, padding_x, radius, icon_size) = if self.small {
-            (12.0, 7.0, 4.0, 12.0)
+            (14.0, 7.0, 4.0, 12.0)
         } else {
             (14.0, 10.0, 4.0, 14.0)
         };
@@ -270,9 +274,7 @@ impl AppButton {
         }
         if border.a > 0.0 {
             let rendered_border = match self.variant {
-                ButtonVariant::Selected | ButtonVariant::Success | ButtonVariant::Danger
-                    if !self.bordered =>
-                {
+                ButtonVariant::Success | ButtonVariant::Danger if !self.bordered => {
                     border.opacity(0.45)
                 }
                 _ => border,
@@ -416,9 +418,7 @@ impl IconButton {
 
         if border.a > 0.0 {
             let rendered_border = match effective_variant {
-                ButtonVariant::Selected | ButtonVariant::Success | ButtonVariant::Danger => {
-                    border.opacity(0.45)
-                }
+                ButtonVariant::Success | ButtonVariant::Danger => border.opacity(0.45),
                 _ => border,
             };
             el = el.border_1().border_color(rendered_border);
@@ -554,7 +554,7 @@ impl TabButton {
             .gap(ui_rem(6.0))
             .bg(bg)
             .text_color(fg)
-            .text_ui_sm()
+            .text_ui()
             .ui_label_line_height();
 
         if self.active {
@@ -632,6 +632,13 @@ mod tests {
                 .palette(&theme);
             assert_eq!(o_bg.a, 0.0);
             assert_eq!(o_border, theme.borders.border);
+
+            let (s_bg, s_fg, s_border) = AppButton::new("s")
+                .variant(ButtonVariant::Selected)
+                .palette(&theme);
+            assert!(s_bg.a > 0.0);
+            assert_eq!(s_fg, theme.text.accent);
+            assert_eq!(s_border.a, 0.0);
         }
     }
 

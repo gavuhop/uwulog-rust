@@ -6,6 +6,8 @@ pub mod badge;
 pub mod button;
 pub mod card;
 pub mod input;
+pub mod label;
+pub mod list_item;
 pub mod modal;
 pub mod popover;
 pub mod tooltip;
@@ -21,9 +23,11 @@ pub use input::{
     PaintedLineMetrics, TextInput, TextInputEntity, TextInputEvent, TextInputLineElement,
     TextInputPaintHandler, TextInputState,
 };
+pub use label::{Headline, Label, LabelColor, LabelSize, LineHeightStyle};
+pub use list_item::{ListItem, ListSeparator, ListSubHeader, ScrollableList, LIST_ITEM_HEIGHT};
 pub use modal::{ModalContainer, ModalResponse};
 pub use popover::{track_element_bounds, PopoverContainer, PopoverResponse};
-pub use tooltip::{tooltip_view, Tooltip};
+pub use tooltip::{tooltip_view, tooltip_with_meta_view, Tooltip};
 
 /// Horizontally stacks elements. Sets `flex()`, `flex_row()`, `items_center()`.
 #[track_caller]

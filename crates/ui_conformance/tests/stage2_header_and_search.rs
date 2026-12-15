@@ -323,12 +323,21 @@ fn stage2_shell_focus_search_apply_exclude_commit_and_clear(cx: &mut TestAppCont
         shell.sessions_mut().push(make_session_with_schema());
     });
 
-    // FocusSearch activates SearchInput context
+    // FocusSearch opens Phase 1 schema autocomplete (KeyContext::Autocomplete) when schema has fields
     assert!(view.update(cx, |shell, cx| shell
         .dispatch_action(AppAction::FocusSearch, cx)));
     view.read_with(cx, |shell, _cx| {
         assert!(shell.is_search_focused());
-        assert_eq!(shell.active_context(), KeyContext::SearchInput);
+        assert_eq!(shell.active_context(), KeyContext::Autocomplete);
+        assert!(
+            shell
+                .active_session()
+                .expect("session")
+                .view
+                .search
+                .autocomplete
+                .is_open
+        );
     });
 
     // ApplyFilterTerm & ExcludeFilterTerm update both session query and search_input

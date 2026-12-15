@@ -160,18 +160,30 @@ impl GpuiShellRoot {
         }
     }
 
+    /// Syncs the active session's engine schema (O(1) version check) and refreshes query
+    /// autocomplete suggestions for the current search buffer.
+    pub(super) fn refresh_search_autocomplete_for_active_session(&mut self) -> bool {
+        let Some(session) = self.active_session_mut() else {
+            return false;
+        };
+        session.sync_engine_schema_if_changed();
+        session.view.search.history.close_popup();
+        let fields = session.view.search.get_available_fields();
+        let (suggestions, range) = generate_suggestions(&session.view.search.query, &fields);
+        session.view.search.autocomplete.suggestions = suggestions;
+        session.view.search.autocomplete.active_token_range = range;
+        session.view.search.autocomplete.selected_index = 0;
+        session.view.search.autocomplete.just_applied = false;
+        session.view.search.autocomplete.is_open =
+            !session.view.search.autocomplete.suggestions.is_empty();
+        self.autocomplete_scroll_handle.scroll_to_item(0);
+        true
+    }
+
     pub(super) fn sync_active_session_from_search_input(&mut self, cx: &mut Context<Self>) {
         let new_query = self.search_input.text().to_string();
         let updated = if let Some(session) = self.active_session_mut() {
             session.view.search.query = new_query;
-            session.view.search.history.close_popup();
-            let fields = session.view.search.get_available_fields();
-            let (suggestions, range) = generate_suggestions(&session.view.search.query, &fields);
-            session.view.search.autocomplete.suggestions = suggestions;
-            session.view.search.autocomplete.active_token_range = range;
-            session.view.search.autocomplete.selected_index = 0;
-            session.view.search.autocomplete.is_open =
-                !session.view.search.autocomplete.suggestions.is_empty();
             session
                 .view
                 .search
@@ -183,6 +195,7 @@ impl GpuiShellRoot {
             false
         };
         if updated {
+            self.refresh_search_autocomplete_for_active_session();
             self.spawn_search(cx);
             self.ensure_session_pump(cx);
         }
@@ -299,7 +312,8 @@ impl GpuiShellRoot {
 
                 let sid = session.session.id;
                 if !self.incremental_in_flight.contains(&sid) {
-                    let want_filtered = session.should_stream_filtered();
+                    let is_filtering = !session.view.search.query.trim().is_empty();
+                    let want_filtered = session.should_stream_filtered() || is_filtering;
                     let want_unfiltered = session.should_stream_unfiltered();
                     if want_filtered || want_unfiltered {
                         incremental_jobs.push((

@@ -1,6 +1,6 @@
 //! Pure GPUI Remote Servers path, caching, navigation & layout helpers (Stage 6).
 
-use crate::components::ui::{AppButton, ButtonVariant};
+use crate::components::ui::{AppButton, ButtonVariant, ListItem};
 use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use crate::views::TITLEBAR_HEIGHT;
 use gpui::{
@@ -253,54 +253,31 @@ pub(crate) fn render_remote_list_row(
         theme.text.primary
     };
 
-    let base_bg = if props.is_selected {
-        theme.log.row_hover
-    } else {
-        gpui::transparent_black()
-    };
-    let hover_bg = theme.log.row_hover;
-
     let debug_id = props.id.clone();
-    let mut row = div()
-        .id(SharedString::from(props.id))
-        .debug_selector(move || debug_id)
-        .w_full()
-        .min_h(ui_rem(28.0))
+    let mut row = ListItem::new(props.id)
+        .debug_selector(debug_id)
+        .selected(props.is_selected)
+        .min_height(ui_rem(28.0))
         .px(ui_rem(8.0))
         .py(ui_rem(4.0))
-        .rounded(px(4.0))
-        .bg(base_bg)
-        .hover(move |s| s.bg(hover_bg))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(ui_rem(8.0))
+        .gap(ui_rem(6.0))
+        .start_slot(
+            gpui_svg(props.icon)
+                .size(ui_rem(14.0))
+                .text_color(fg_color)
+                .flex_shrink_0(),
+        )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .items_center()
-                .gap(ui_rem(6.0))
-                .child(
-                    gpui_svg(props.icon)
-                        .size(ui_rem(14.0))
-                        .text_color(fg_color)
-                        .flex_shrink_0(),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_ui()
-                        .ui_label_line_height()
-                        .text_color(fg_color)
-                        .child(props.label.to_string()),
-                ),
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_ui()
+                .ui_label_line_height()
+                .text_color(fg_color)
+                .child(props.label.to_string()),
         );
 
     if let Some(end_text) = props.end_slot {
@@ -309,7 +286,7 @@ pub(crate) fn render_remote_list_row(
         } else {
             theme.text.muted
         };
-        row = row.child(
+        row = row.end_slot(
             div()
                 .max_w(ui_rem(200.0))
                 .flex_shrink_0()
@@ -330,7 +307,7 @@ pub(crate) fn render_remote_list_row(
         });
     }
 
-    row.into_any_element()
+    row.render(theme)
 }
 
 pub(crate) fn render_remote_section_title(title: &str, theme: &GpuiTheme) -> AnyElement {

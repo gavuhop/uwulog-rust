@@ -15,9 +15,9 @@ pub struct LogCounterModel {
     pub is_filtering: bool,
 }
 
-/// Builds the counter text & tooltip matching `crates/ui_gui/src/views/header/counter.rs` semantics:
+/// Builds the counter text & tooltip:
 /// - Unfiltered / Raw: total ingested logs (`total_processed`), buffer usage, optional disk spill.
-/// - Filtered: `total_matched` (with `+` when approximate), or `displayed/total` when truncated or approximate.
+/// - Filtered: `total_matched` (with `+` when approximate), matching the single-count style of unfiltered streams.
 pub fn build_log_counter_model(session: &GuiSession) -> LogCounterModel {
     let query = session.view.search.query.trim();
     let is_filtering = session.view.active_tab == ActiveTab::Filtered && !query.is_empty();
@@ -42,18 +42,13 @@ pub fn build_log_counter_model(session: &GuiSession) -> LogCounterModel {
         } else {
             format!("{}+", format_number(total_matched))
         };
-        let text = if total_matched > cached_len || !is_exact {
-            format!("{}/{}", format_number(cached_len), total_label)
-        } else {
-            total_label.clone()
-        };
         let tooltip = format!(
             "Filter Query: \"{query}\" ({status})\n• Total Matched: {total_label}\n• Displayed: {} (Limit: {})",
             format_number(cached_len),
             format_number(session.session.display_limit()),
         );
         LogCounterModel {
-            text,
+            text: total_label,
             tooltip,
             is_filtering: true,
         }
@@ -156,7 +151,7 @@ mod tests {
 
         session.apply_search_results(qid, 1200, vec![sample_log(1), sample_log(2)], true);
         let truncated = build_log_counter_model(&session);
-        assert_eq!(truncated.text, "2/1,200");
+        assert_eq!(truncated.text, "1,200");
 
         session.view.active_tab = ActiveTab::Unfiltered;
         let raw = build_log_counter_model(&session);

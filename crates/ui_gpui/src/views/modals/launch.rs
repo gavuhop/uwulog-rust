@@ -5,11 +5,11 @@ use crate::components::ui::{
     AppButton, ButtonVariant, ModalContainer, TextInput, TextInputEntity, TextInputEvent,
     TextInputState,
 };
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
     div, AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
-    Styled, Window,
+    StatefulInteractiveElement, Styled, Window,
 };
 use std::rc::Rc;
 use uwu_core_keymap::{KeyAction, KeyContext, KeymapManager};
@@ -172,24 +172,22 @@ pub const MAX_DISPLAY_LIMIT: usize = 50_000;
 /// Validates a draft [`SourceConfig`] before applying it to a workspace session.
 pub fn validate_launch_draft(draft: &SourceConfig) -> Result<(), String> {
     if draft.capacity < MIN_CAPACITY || draft.capacity > MAX_CAPACITY {
-        return Err(format!(
-            "RingBuffer capacity must be between {MIN_CAPACITY} and {MAX_CAPACITY}."
-        ));
+        return Err(format!("Capacity must be {MIN_CAPACITY}–{MAX_CAPACITY}"));
     }
     if draft.display_limit < MIN_DISPLAY_LIMIT || draft.display_limit > MAX_DISPLAY_LIMIT {
         return Err(format!(
-            "Display limit must be between {MIN_DISPLAY_LIMIT} and {MAX_DISPLAY_LIMIT}."
+            "Display limit must be {MIN_DISPLAY_LIMIT}–{MAX_DISPLAY_LIMIT}"
         ));
     }
     match draft.source_type {
         SourceType::Process => {
             if draft.command_str.trim().is_empty() {
-                return Err("Command string cannot be empty in Process mode.".to_string());
+                return Err("Command is required".to_string());
             }
         }
         SourceType::File => {
             if draft.file_path.trim().is_empty() {
-                return Err("Log file path cannot be empty in File mode.".to_string());
+                return Err("Log file path is required".to_string());
             }
         }
     }
@@ -223,6 +221,7 @@ fn build_modal_text_input(
     state: &TextInputState,
     focused: bool,
     width: Option<f32>,
+    bordered: bool,
     theme: &GpuiTheme,
     on_focus: Option<&LaunchFocusFieldCallback>,
     on_paint: Option<&LaunchInputPaintCallback>,
@@ -233,9 +232,11 @@ fn build_modal_text_input(
     }
     let mut input = TextInput::new(id)
         .placeholder(placeholder)
-        .bordered()
         .monospace()
-        .height(26.0);
+        .height(28.0);
+    if bordered {
+        input = input.bordered();
+    }
     if let Some(w) = width {
         input = input.width(w);
     }
@@ -270,30 +271,13 @@ pub fn render_launch_modal_interactive(
     theme: &GpuiTheme,
     callbacks: LaunchModalCallbacks,
 ) -> AnyElement {
-    // 1. Performance card (Capacity & Display Limit)
-    let mut cap_minus = AppButton::new("launch-cap-minus").label("-").small();
-    if let Some(ref cb) = callbacks.on_adjust_capacity {
-        let cb = Rc::clone(cb);
-        cap_minus = cap_minus.on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            cb(-10_000, window, cx);
-        });
-    }
-    let mut cap_plus = AppButton::new("launch-cap-plus").label("+").small();
-    if let Some(ref cb) = callbacks.on_adjust_capacity {
-        let cb = Rc::clone(cb);
-        cap_plus = cap_plus.on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            cb(10_000, window, cx);
-        });
-    }
-
+    // 1. Performance card (Capacity & Display Limit — clean right-aligned numeric inputs)
     let capacity_row = div()
         .w_full()
         .flex()
         .items_center()
         .justify_between()
-        .gap(ui_rem(8.0))
+        .gap(ui_rem(12.0))
         .child(
             div()
                 .flex_1()
@@ -302,53 +286,29 @@ pub fn render_launch_modal_interactive(
                 .text_color(theme.text.primary)
                 .child("RingBuffer Capacity (-C):"),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(ui_rem(4.0))
-                .child(cap_minus.render(theme))
-                .child(build_modal_text_input(
-                    "launch-capacity-input",
-                    LaunchModalField::Capacity,
-                    "100000",
-                    &inputs.capacity,
-                    inputs.focused_field == LaunchModalField::Capacity,
-                    Some(110.0),
-                    theme,
-                    callbacks.on_focus_field.as_ref(),
-                    callbacks.on_input_paint.as_ref(),
-                    callbacks
-                        .input_entities
-                        .as_ref()
-                        .map(|e| e.field(LaunchModalField::Capacity)),
-                ))
-                .child(cap_plus.render(theme)),
-        );
-
-    let mut limit_minus = AppButton::new("launch-limit-minus").label("-").small();
-    if let Some(ref cb) = callbacks.on_adjust_display_limit {
-        let cb = Rc::clone(cb);
-        limit_minus = limit_minus.on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            cb(-1_000, window, cx);
-        });
-    }
-    let mut limit_plus = AppButton::new("launch-limit-plus").label("+").small();
-    if let Some(ref cb) = callbacks.on_adjust_display_limit {
-        let cb = Rc::clone(cb);
-        limit_plus = limit_plus.on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            cb(1_000, window, cx);
-        });
-    }
+        .child(build_modal_text_input(
+            "launch-capacity-input",
+            LaunchModalField::Capacity,
+            "100000",
+            &inputs.capacity,
+            inputs.focused_field == LaunchModalField::Capacity,
+            Some(136.0),
+            true,
+            theme,
+            callbacks.on_focus_field.as_ref(),
+            callbacks.on_input_paint.as_ref(),
+            callbacks
+                .input_entities
+                .as_ref()
+                .map(|e| e.field(LaunchModalField::Capacity)),
+        ));
 
     let display_limit_row = div()
         .w_full()
         .flex()
         .items_center()
         .justify_between()
-        .gap(ui_rem(8.0))
+        .gap(ui_rem(12.0))
         .child(
             div()
                 .flex_1()
@@ -357,29 +317,22 @@ pub fn render_launch_modal_interactive(
                 .text_color(theme.text.primary)
                 .child("Display Limit (-n):"),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(ui_rem(4.0))
-                .child(limit_minus.render(theme))
-                .child(build_modal_text_input(
-                    "launch-display-limit-input",
-                    LaunchModalField::DisplayLimit,
-                    "50000",
-                    &inputs.display_limit,
-                    inputs.focused_field == LaunchModalField::DisplayLimit,
-                    Some(110.0),
-                    theme,
-                    callbacks.on_focus_field.as_ref(),
-                    callbacks.on_input_paint.as_ref(),
-                    callbacks
-                        .input_entities
-                        .as_ref()
-                        .map(|e| e.field(LaunchModalField::DisplayLimit)),
-                ))
-                .child(limit_plus.render(theme)),
-        );
+        .child(build_modal_text_input(
+            "launch-display-limit-input",
+            LaunchModalField::DisplayLimit,
+            "50000",
+            &inputs.display_limit,
+            inputs.focused_field == LaunchModalField::DisplayLimit,
+            Some(136.0),
+            true,
+            theme,
+            callbacks.on_focus_field.as_ref(),
+            callbacks.on_input_paint.as_ref(),
+            callbacks
+                .input_entities
+                .as_ref()
+                .map(|e| e.field(LaunchModalField::DisplayLimit)),
+        ));
 
     let perf_card = render_titled_card(
         theme,
@@ -388,23 +341,59 @@ pub fn render_launch_modal_interactive(
             .w_full()
             .flex()
             .flex_col()
-            .gap(ui_rem(8.0))
+            .gap(ui_rem(10.0))
             .pt(ui_rem(4.0))
             .child(capacity_row)
             .child(display_limit_row)
             .into_any_element(),
     );
 
-    // 2. Data Ingestion Source card
-    let mut process_tab = AppButton::new("launch-tab-process")
-        .label("Process Exec (-c)")
-        .icon(IconName::Terminal)
-        .full_width()
-        .variant(if draft.source_type == SourceType::Process {
-            ButtonVariant::Selected
+    // 2. Data Ingestion Source card — clean Zed-style segmented pill control
+    let is_process = draft.source_type == SourceType::Process;
+    let tab_active_bg = theme.surfaces.surface1;
+    let tab_hover_bg = theme.surfaces.surface1.opacity(0.6);
+
+    let mut process_tab = div()
+        .id("launch-tab-process")
+        .debug_selector(|| "launch-tab-process".to_string())
+        .flex_1()
+        .h(ui_rem(28.0))
+        .rounded(ui_rem(5.0))
+        .bg(if is_process {
+            tab_active_bg
         } else {
-            ButtonVariant::Ghost
-        });
+            gpui::transparent_black()
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(ui_rem(6.0))
+        .cursor_pointer()
+        .text_ui()
+        .ui_label_line_height()
+        .text_color(if is_process {
+            theme.text.primary
+        } else {
+            theme.text.muted
+        })
+        .hover(move |s| {
+            if is_process {
+                s.bg(tab_active_bg)
+            } else {
+                s.bg(tab_hover_bg)
+            }
+        })
+        .child(
+            gpui_svg(IconName::Terminal)
+                .size(ui_rem(13.0))
+                .flex_shrink_0()
+                .text_color(if is_process {
+                    theme.text.primary
+                } else {
+                    theme.text.muted
+                }),
+        )
+        .child("Process Exec (-c)");
     if let Some(ref cb) = callbacks.on_select_source_type {
         let cb = Rc::clone(cb);
         process_tab = process_tab.on_click(move |_, window, cx| {
@@ -413,15 +402,48 @@ pub fn render_launch_modal_interactive(
         });
     }
 
-    let mut file_tab = AppButton::new("launch-tab-file")
-        .label("File Tail (-f)")
-        .icon(IconName::File)
-        .full_width()
-        .variant(if draft.source_type == SourceType::File {
-            ButtonVariant::Selected
+    let is_file = draft.source_type == SourceType::File;
+    let mut file_tab = div()
+        .id("launch-tab-file")
+        .debug_selector(|| "launch-tab-file".to_string())
+        .flex_1()
+        .h(ui_rem(28.0))
+        .rounded(ui_rem(5.0))
+        .bg(if is_file {
+            tab_active_bg
         } else {
-            ButtonVariant::Ghost
-        });
+            gpui::transparent_black()
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(ui_rem(6.0))
+        .cursor_pointer()
+        .text_ui()
+        .ui_label_line_height()
+        .text_color(if is_file {
+            theme.text.primary
+        } else {
+            theme.text.muted
+        })
+        .hover(move |s| {
+            if is_file {
+                s.bg(tab_active_bg)
+            } else {
+                s.bg(tab_hover_bg)
+            }
+        })
+        .child(
+            gpui_svg(IconName::File)
+                .size(ui_rem(13.0))
+                .flex_shrink_0()
+                .text_color(if is_file {
+                    theme.text.primary
+                } else {
+                    theme.text.muted
+                }),
+        )
+        .child("File Tail (-f)");
     if let Some(ref cb) = callbacks.on_select_source_type {
         let cb = Rc::clone(cb);
         file_tab = file_tab.on_click(move |_, window, cx| {
@@ -433,22 +455,20 @@ pub fn render_launch_modal_interactive(
     let mode_tabs = div()
         .w_full()
         .p(ui_rem(2.0))
-        .rounded(ui_rem(5.0))
-        .bg(theme.surfaces.crust)
-        .border_1()
-        .border_color(theme.borders.border_subtle)
+        .rounded(ui_rem(6.0))
+        .bg(theme.surfaces.surface0)
         .flex()
         .items_center()
-        .gap(ui_rem(4.0))
-        .child(div().flex_1().child(process_tab.render(theme)))
-        .child(div().flex_1().child(file_tab.render(theme)));
+        .gap(ui_rem(2.0))
+        .child(process_tab)
+        .child(file_tab);
 
     let primary_field = match draft.source_type {
         SourceType::Process => div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(ui_rem(4.0))
+            .gap(ui_rem(6.0))
             .child(
                 div()
                     .text_size(ui_rem(14.0))
@@ -463,6 +483,7 @@ pub fn render_launch_modal_interactive(
                     &inputs.command,
                     inputs.focused_field == LaunchModalField::Command,
                     None,
+                    false,
                     theme,
                     callbacks.on_focus_field.as_ref(),
                     callbacks.on_input_paint.as_ref(),
@@ -476,7 +497,7 @@ pub fn render_launch_modal_interactive(
             .w_full()
             .flex()
             .flex_col()
-            .gap(ui_rem(4.0))
+            .gap(ui_rem(6.0))
             .child(
                 div()
                     .text_size(ui_rem(14.0))
@@ -491,6 +512,7 @@ pub fn render_launch_modal_interactive(
                     &inputs.file_path,
                     inputs.focused_field == LaunchModalField::FilePath,
                     None,
+                    false,
                     theme,
                     callbacks.on_focus_field.as_ref(),
                     callbacks.on_input_paint.as_ref(),
@@ -502,35 +524,6 @@ pub fn render_launch_modal_interactive(
             ),
     };
 
-    let workdir_field = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(ui_rem(4.0))
-        .child(
-            div()
-                .text_size(ui_rem(14.0))
-                .text_color(theme.text.primary)
-                .child("Working directory:"),
-        )
-        .child(
-            div().w_full().flex().child(build_modal_text_input(
-                "launch-workdir-input",
-                LaunchModalField::WorkingDir,
-                "e.g. /path/to/workspace",
-                &inputs.working_dir,
-                inputs.focused_field == LaunchModalField::WorkingDir,
-                None,
-                theme,
-                callbacks.on_focus_field.as_ref(),
-                callbacks.on_input_paint.as_ref(),
-                callbacks
-                    .input_entities
-                    .as_ref()
-                    .map(|e| e.field(LaunchModalField::WorkingDir)),
-            )),
-        );
-
     let source_card = render_titled_card(
         theme,
         "Data Ingestion Source",
@@ -538,15 +531,14 @@ pub fn render_launch_modal_interactive(
             .w_full()
             .flex()
             .flex_col()
-            .gap(ui_rem(10.0))
+            .gap(ui_rem(12.0))
             .pt(ui_rem(4.0))
             .child(mode_tabs)
             .child(primary_field)
-            .child(workdir_field)
             .into_any_element(),
     );
 
-    let mut body = div()
+    let body = div()
         .w_full()
         .flex()
         .flex_col()
@@ -554,40 +546,7 @@ pub fn render_launch_modal_interactive(
         .child(perf_card)
         .child(source_card);
 
-    if let Some(err_msg) = validation_error {
-        body = body.child(
-            div()
-                .id("launch-modal-error-banner")
-                .w_full()
-                .px(ui_rem(10.0))
-                .py(ui_rem(7.0))
-                .rounded(ui_rem(4.0))
-                .bg(theme.status.error_bg)
-                .border_1()
-                .border_color(theme.status.error)
-                .flex()
-                .items_center()
-                .gap(ui_rem(6.0))
-                .child(
-                    gpui_svg(IconName::AlertTriangle)
-                        .size(ui_rem(14.0))
-                        .text_color(theme.status.error)
-                        .flex_shrink_0(),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(ui_rem(12.0))
-                        .text_color(theme.status.error)
-                        .child(err_msg.to_string()),
-                ),
-        );
-    }
-
-    let confirm_hint = keymap
-        .get_label_str(&KeyAction::ConfirmSelection, KeyContext::Modal)
-        .unwrap_or("Enter");
+    let _ = keymap;
 
     let mut cancel_btn = AppButton::new("launch-modal-cancel-btn")
         .label("Cancel")
@@ -612,20 +571,45 @@ pub fn render_launch_modal_interactive(
         });
     }
 
+    let mut error_slot = div()
+        .id("launch-modal-error-banner")
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(ui_rem(5.0));
+    if let Some(err_msg) = validation_error {
+        error_slot = error_slot
+            .child(
+                gpui_svg(IconName::AlertTriangle)
+                    .size(ui_rem(13.0))
+                    .text_color(theme.status.error)
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_ui_sm()
+                    .ui_label_line_height()
+                    .text_color(theme.status.error)
+                    .child(err_msg.to_string()),
+            );
+    }
+
     let footer = div()
         .w_full()
         .flex()
         .items_center()
         .justify_between()
-        .gap(ui_rem(8.0))
+        .gap(ui_rem(12.0))
+        .child(error_slot)
         .child(
             div()
-                .text_size(ui_rem(12.0))
-                .text_color(theme.text.muted)
-                .child(format!("Tab: next field · {confirm_hint}: apply")),
-        )
-        .child(
-            div()
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap(ui_rem(8.0))
@@ -636,7 +620,7 @@ pub fn render_launch_modal_interactive(
 
     let mut modal = ModalContainer::new("launch-modal-window", "Settings & Launch Parameters")
         .subtitle("Configure engine buffer, display limits & data ingestion sources")
-        .width(520.0);
+        .width(560.0);
     if let Some((vw, vh)) = viewport_size {
         modal = modal.viewport_size(vw, vh);
     }
@@ -677,27 +661,27 @@ impl LaunchModal {
             command: cx.new(|cx| {
                 let mut e = TextInputEntity::new("launch-command-input", theme.clone(), cx)
                     .with_placeholder("e.g. go run main.go")
-                    .with_bordered(true)
+                    .with_bordered(false)
                     .with_monospace(true)
-                    .with_height(26.0);
+                    .with_height(28.0);
                 e.set_text(inputs.command.text().to_string(), cx);
                 e
             }),
             file_path: cx.new(|cx| {
                 let mut e = TextInputEntity::new("launch-file-path-input", theme.clone(), cx)
                     .with_placeholder("e.g. /var/log/app.log")
-                    .with_bordered(true)
+                    .with_bordered(false)
                     .with_monospace(true)
-                    .with_height(26.0);
+                    .with_height(28.0);
                 e.set_text(inputs.file_path.text().to_string(), cx);
                 e
             }),
             working_dir: cx.new(|cx| {
                 let mut e = TextInputEntity::new("launch-workdir-input", theme.clone(), cx)
                     .with_placeholder("e.g. /path/to/workspace")
-                    .with_bordered(true)
+                    .with_bordered(false)
                     .with_monospace(true)
-                    .with_height(26.0);
+                    .with_height(28.0);
                 e.set_text(inputs.working_dir.text().to_string(), cx);
                 e
             }),
@@ -706,8 +690,8 @@ impl LaunchModal {
                     .with_placeholder("100000")
                     .with_bordered(true)
                     .with_monospace(true)
-                    .with_width(Some(110.0))
-                    .with_height(26.0);
+                    .with_width(Some(136.0))
+                    .with_height(28.0);
                 e.set_text(inputs.capacity.text().to_string(), cx);
                 e
             }),
@@ -716,8 +700,8 @@ impl LaunchModal {
                     .with_placeholder("50000")
                     .with_bordered(true)
                     .with_monospace(true)
-                    .with_width(Some(110.0))
-                    .with_height(26.0);
+                    .with_width(Some(136.0))
+                    .with_height(28.0);
                 e.set_text(inputs.display_limit.text().to_string(), cx);
                 e
             }),
@@ -745,7 +729,9 @@ impl LaunchModal {
                             this.draft.display_limit = text.trim().parse::<usize>().unwrap_or(0);
                         }
                     }
-                    this.validation_error = validate_launch_draft(&this.draft).err();
+                    if this.validation_error.is_some() {
+                        this.validation_error = validate_launch_draft(&this.draft).err();
+                    }
                     cx.notify();
                 }
                 TextInputEvent::Focused => {
@@ -794,7 +780,7 @@ impl LaunchModal {
                 .update(cx, |input, cx| input.set_text(text, cx));
         }
         self.draft = draft;
-        self.validation_error = validate_launch_draft(&self.draft).err();
+        self.validation_error = None;
         cx.notify();
     }
 
@@ -850,7 +836,7 @@ impl LaunchModal {
         true
     }
 
-    fn adjust_capacity(&mut self, delta: isize, cx: &mut Context<Self>) {
+    pub(crate) fn adjust_capacity(&mut self, delta: isize, cx: &mut Context<Self>) {
         let next = if delta >= 0 {
             self.draft.capacity.saturating_add(delta as usize)
         } else {
@@ -862,11 +848,13 @@ impl LaunchModal {
         self.input_entities
             .capacity
             .update(cx, |input, cx| input.set_text(next.to_string(), cx));
-        self.validation_error = validate_launch_draft(&self.draft).err();
+        if self.validation_error.is_some() {
+            self.validation_error = validate_launch_draft(&self.draft).err();
+        }
         cx.notify();
     }
 
-    fn adjust_display_limit(&mut self, delta: isize, cx: &mut Context<Self>) {
+    pub(crate) fn adjust_display_limit(&mut self, delta: isize, cx: &mut Context<Self>) {
         let next = if delta >= 0 {
             self.draft.display_limit.saturating_add(delta as usize)
         } else {
@@ -880,7 +868,9 @@ impl LaunchModal {
         self.input_entities
             .display_limit
             .update(cx, |input, cx| input.set_text(next.to_string(), cx));
-        self.validation_error = validate_launch_draft(&self.draft).err();
+        if self.validation_error.is_some() {
+            self.validation_error = validate_launch_draft(&self.draft).err();
+        }
         cx.notify();
     }
 
@@ -1015,7 +1005,7 @@ impl Render for LaunchModal {
                             SourceType::Process => LaunchModalField::Command,
                             SourceType::File => LaunchModalField::FilePath,
                         };
-                        this.validation_error = validate_launch_draft(&this.draft).err();
+                        this.validation_error = None;
                         let target = this.active_input_focus_handle(cx);
                         window.focus(&target, cx);
                         cx.notify();

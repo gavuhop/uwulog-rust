@@ -241,14 +241,7 @@ pub fn render_ssh_picker_subview_interactive(
             let scroll_h =
                 calculate_adaptive_scroll_height(total_items, 29.0, effective_list_max_h);
 
-            let mut list = div()
-                .id("ssh-picker-hosts-scroll")
-                .w_full()
-                .max_h(px(scroll_h))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(1.0));
+            let mut list = div().w_full().flex().flex_col();
 
             let mut current_ix = 0;
             if has_custom {
@@ -324,7 +317,14 @@ pub fn render_ssh_picker_subview_interactive(
 
             root.child(host_el)
                 .child(div().w_full().h(px(1.0)).bg(theme.borders.border_subtle))
-                .child(list)
+                .child(
+                    div()
+                        .id("ssh-picker-hosts-scroll")
+                        .w_full()
+                        .max_h(px(scroll_h))
+                        .overflow_y_scroll()
+                        .child(list),
+                )
                 .into_any_element()
         }
         SshPickerStage::HostKeyVerification { prompt_message, .. } => {

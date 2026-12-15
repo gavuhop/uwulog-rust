@@ -1,14 +1,14 @@
 //! Pure GPUI Zed-style Project Picker popup (Stage 4).
 
 use crate::components::ui::{
-    AppButton, ButtonVariant, IconButton, PopoverContainer, TextInput, TextInputEntity,
-    TextInputPaintHandler, TextInputState, BUTTON_HEIGHT_NORMAL,
+    ButtonVariant, IconButton, ListItem, ListSeparator, ListSubHeader, PopoverContainer,
+    ScrollableList, TextInput, TextInputEntity, TextInputPaintHandler, TextInputState,
 };
 use crate::theme::{GpuiTheme, StyledTypography};
 use crate::views::TITLEBAR_HEIGHT;
 use gpui::{
     div, px, AnyElement, App, Bounds, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
+    Pixels, SharedString, Styled, Window,
 };
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -20,18 +20,22 @@ use uwu_icons::{gpui_svg, IconName};
 use uwu_ui_core::actions::AppAction;
 
 const PICKER_WIDTH: f32 = 320.0;
-const PICKER_MAX_HEIGHT: f32 = 420.0;
+const PICKER_MAX_HEIGHT: f32 = 500.0;
 
 /// Callback invoked when Project Picker emits an [`AppAction`].
 pub type ProjectPickerActionCallback = Rc<dyn Fn(AppAction, &mut Window, &mut App) + 'static>;
 /// Callback invoked when the user dismisses the Project Picker popup.
 pub type ProjectPickerDismissCallback = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+/// Callback invoked when the pointer hovers over a Project Picker row (`Some(flat_idx)` for
+/// project rows, `None` for footer action rows).
+pub type ProjectPickerHoverCallback = Rc<dyn Fn(Option<usize>, &mut Window, &mut App) + 'static>;
 
 /// Callbacks wired into [`render_project_picker_popup_interactive`].
 #[derive(Default)]
 pub struct ProjectPickerCallbacks {
     pub on_action: Option<ProjectPickerActionCallback>,
     pub on_dismiss: Option<ProjectPickerDismissCallback>,
+    pub on_hover_index: Option<ProjectPickerHoverCallback>,
     pub on_search_paint: Option<TextInputPaintHandler>,
     pub search_input_entity: Option<gpui::Entity<TextInputEntity>>,
     pub anchor_bounds: Option<Bounds<Pixels>>,
@@ -192,9 +196,11 @@ pub fn filter_project_picker_entries(
 #[allow(clippy::too_many_arguments)]
 fn render_picker_row(
     id: impl Into<String>,
+    row_index: usize,
     icon: IconName,
     label: &str,
     subtitle: &str,
+    close_tooltip: &'static str,
     is_active: bool,
     is_selected: bool,
     theme: &GpuiTheme,
@@ -202,63 +208,31 @@ fn render_picker_row(
     on_new_window: Option<AppAction>,
     on_close: Option<AppAction>,
     on_action: Option<&ProjectPickerActionCallback>,
+    on_hover_index: Option<&ProjectPickerHoverCallback>,
 ) -> AnyElement {
     let row_id = id.into();
-    let hover_bg = theme.log.row_hover;
-    let base_bg = if is_selected {
-        theme.surfaces.surface0
-    } else {
-        gpui::transparent_black()
-    };
 
-    let mut label_col = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(1.0))
-        .child(
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_ui()
-                .text_color(theme.text.primary)
-                .child(label.to_string()),
-        );
-    if !subtitle.is_empty() {
-        label_col = label_col.child(
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .font_buffer()
-                .text_ui_sm()
-                .text_color(theme.text.muted)
-                .child(subtitle.to_string()),
-        );
-    }
-
-    let mut left_info = div()
+    let mut label_row = div()
         .flex_1()
         .min_w_0()
         .flex()
         .items_center()
         .gap(px(6.0))
         .child(
-            gpui_svg(icon)
-                .size(px(14.0))
-                .text_color(if is_active {
-                    theme.text.accent
-                } else {
-                    theme.text.muted
-                })
-                .flex_shrink_0(),
-        )
-        .child(label_col);
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_ui()
+                .ui_label_line_height()
+                .text_color(theme.text.primary)
+                .child(label.to_string()),
+        );
 
     if is_active {
-        left_info = left_info.child(
+        label_row = label_row.child(
             gpui_svg(IconName::Check)
                 .size(px(12.0))
                 .text_color(theme.text.accent)
@@ -278,7 +252,8 @@ fn render_picker_row(
     if let Some(new_win_action) = on_new_window {
         let mut btn = IconButton::new(format!("{row_id}-new-win"), IconName::ThisWindow)
             .size(20.0)
-            .variant(ButtonVariant::Ghost);
+            .variant(ButtonVariant::Ghost)
+            .tooltip("Open in New Window");
         if let Some(cb) = on_action {
             let cb = Rc::clone(cb);
             btn = btn.on_click(move |_, window, cx| {
@@ -292,7 +267,8 @@ fn render_picker_row(
     if let Some(close_action) = on_close {
         let mut btn = IconButton::new(format!("{row_id}-close"), IconName::Close)
             .size(20.0)
-            .variant(ButtonVariant::Ghost);
+            .variant(ButtonVariant::Ghost)
+            .tooltip(close_tooltip);
         if let Some(cb) = on_action {
             let cb = Rc::clone(cb);
             btn = btn.on_click(move |_, window, cx| {
@@ -303,22 +279,34 @@ fn render_picker_row(
         trailing = trailing.child(btn.render(theme));
     }
 
-    let mut row = div()
-        .id(SharedString::from(row_id))
-        .w_full()
-        .min_h(px(BUTTON_HEIGHT_NORMAL + 4.0))
-        .px(px(6.0))
-        .py(px(3.0))
-        .rounded(px(4.0))
-        .bg(base_bg)
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(4.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .child(left_info)
-        .child(trailing);
+    let mut row = ListItem::new(row_id)
+        .selected(is_selected)
+        .gap(px(8.0))
+        .start_slot(
+            gpui_svg(icon)
+                .size(px(14.0))
+                .text_color(if is_active {
+                    theme.text.accent
+                } else {
+                    theme.text.muted
+                })
+                .flex_shrink_0(),
+        )
+        .child(label_row)
+        .end_hover_slot(trailing);
+
+    if !subtitle.is_empty() {
+        row = row.tooltip_with_meta(label.to_string(), format!("Location: {subtitle}"));
+    }
+
+    if let Some(hover_cb) = on_hover_index {
+        let hover_cb = Rc::clone(hover_cb);
+        row = row.on_hover(move |hovered, window, cx| {
+            if *hovered {
+                hover_cb(Some(row_index), window, cx);
+            }
+        });
+    }
 
     if let (Some(sel_action), Some(cb)) = (on_select, on_action) {
         let cb = Rc::clone(cb);
@@ -328,7 +316,7 @@ fn render_picker_row(
         });
     }
 
-    row.into_any_element()
+    row.render(theme)
 }
 
 /// Renders the stateless Project Picker popup for tests and snapshots.
@@ -343,7 +331,7 @@ pub fn render_project_picker_popup(
         sessions,
         store,
         &input_state,
-        0,
+        None,
         None,
         theme,
         ProjectPickerCallbacks::default(),
@@ -356,7 +344,7 @@ pub fn render_project_picker_popup_interactive(
     sessions: &[ProjectPickerSessionInfo],
     store: &WorkspaceStore,
     search_input: &TextInputState,
-    selected_index: usize,
+    selected_index: Option<usize>,
     viewport_size: Option<(f32, f32)>,
     theme: &GpuiTheme,
     callbacks: ProjectPickerCallbacks,
@@ -366,21 +354,12 @@ pub fn render_project_picker_popup_interactive(
 
     let mut search_field = TextInput::new("project-picker-search-input")
         .placeholder("Search projects...")
-        .leading_icon(IconName::MagnifyingGlass)
-        .bordered()
         .width(PICKER_WIDTH - 16.0);
     if let Some(on_paint) = callbacks.on_search_paint {
         search_field = search_field.on_paint(on_paint);
     }
 
-    let mut open_list = div()
-        .id("project-picker-open-scroll")
-        .w_full()
-        .max_h(px(140.0))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(2.0));
+    let mut open_list = ScrollableList::new("project-picker-open-scroll", px(156.0));
 
     let mut flat_idx = 0usize;
     if filtered_open.is_empty() {
@@ -397,30 +376,26 @@ pub fn render_project_picker_popup_interactive(
             let label = s.display_label();
             let row = render_picker_row(
                 format!("picker-open-{}", s.session_index),
+                flat_idx,
                 s.icon,
                 &label,
                 &s.target_summary,
+                "Close and stop project from this window",
                 s.is_active,
-                flat_idx == selected_index,
+                selected_index == Some(flat_idx),
                 theme,
                 Some(AppAction::SwitchSession(s.session_index)),
                 Some(AppAction::OpenSessionInNewWindow(s.session_index)),
                 Some(AppAction::CloseSession(s.session_index)),
                 callbacks.on_action.as_ref(),
+                callbacks.on_hover_index.as_ref(),
             );
             flat_idx += 1;
             open_list = open_list.child(row);
         }
     }
 
-    let mut recent_list = div()
-        .id("project-picker-recent-scroll")
-        .w_full()
-        .max_h(px(140.0))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(2.0));
+    let mut recent_list = ScrollableList::new("project-picker-recent-scroll", px(156.0));
 
     if filtered_recent.is_empty() {
         recent_list = recent_list.child(
@@ -442,45 +417,68 @@ pub fn render_project_picker_popup_interactive(
             };
             let row = render_picker_row(
                 format!("picker-recent-{idx}"),
+                flat_idx,
                 ws_icon,
                 &label,
                 &summary,
+                "Remove from recent list",
                 false,
-                flat_idx == selected_index,
+                selected_index == Some(flat_idx),
                 theme,
                 Some(AppAction::OpenWorkspace(Box::new(ws.clone()))),
                 Some(AppAction::OpenWorkspaceInNewWindow(Box::new(ws.clone()))),
                 Some(AppAction::DeleteWorkspace(ws.id)),
                 callbacks.on_action.as_ref(),
+                callbacks.on_hover_index.as_ref(),
             );
             flat_idx += 1;
             recent_list = recent_list.child(row);
         }
     }
 
-    let mut open_folder_btn = AppButton::new("picker-open-folder-btn")
-        .label("Open Local Folder")
-        .icon(IconName::FolderOpen)
-        .variant(ButtonVariant::Default)
-        .align_left()
-        .full_width();
+    let mut open_folder_row = ListItem::new("picker-open-folder-btn")
+        .start_slot(
+            gpui_svg(IconName::FolderOpen)
+                .size(px(14.0))
+                .text_color(theme.text.muted)
+                .flex_shrink_0(),
+        )
+        .child("Open Local Folder");
+    if let Some(ref hover_cb) = callbacks.on_hover_index {
+        let hover_cb = Rc::clone(hover_cb);
+        open_folder_row = open_folder_row.on_hover(move |hovered, window, cx| {
+            if *hovered {
+                hover_cb(None, window, cx);
+            }
+        });
+    }
     if let Some(ref cb) = callbacks.on_action {
         let cb = Rc::clone(cb);
-        open_folder_btn = open_folder_btn.on_click(move |_, window, cx| {
+        open_folder_row = open_folder_row.on_click(move |_, window, cx| {
             cb(AppAction::CloseProjectPicker, window, cx);
             cb(AppAction::OpenLocalFolder, window, cx);
         });
     }
 
-    let mut remote_btn = AppButton::new("picker-remote-servers-btn")
-        .label("Open Remote Folder")
-        .icon(IconName::Server)
-        .variant(ButtonVariant::Default)
-        .align_left()
-        .full_width();
+    let mut remote_row = ListItem::new("picker-remote-servers-btn")
+        .start_slot(
+            gpui_svg(IconName::Server)
+                .size(px(14.0))
+                .text_color(theme.text.muted)
+                .flex_shrink_0(),
+        )
+        .child("Open Remote Folder");
+    if let Some(ref hover_cb) = callbacks.on_hover_index {
+        let hover_cb = Rc::clone(hover_cb);
+        remote_row = remote_row.on_hover(move |hovered, window, cx| {
+            if *hovered {
+                hover_cb(None, window, cx);
+            }
+        });
+    }
     if let Some(ref cb) = callbacks.on_action {
         let cb = Rc::clone(cb);
-        remote_btn = remote_btn.on_click(move |_, window, cx| {
+        remote_row = remote_row.on_click(move |_, window, cx| {
             cb(AppAction::CloseProjectPicker, window, cx);
             cb(AppAction::OpenRemoteServersModal, window, cx);
         });
@@ -498,33 +496,20 @@ pub fn render_project_picker_popup_interactive(
         .flex_col()
         .gap(px(6.0))
         .child(search_el)
-        .child(div().w_full().h(px(1.0)).bg(theme.borders.border_subtle))
-        .child(
-            div()
-                .px(px(4.0))
-                .text_ui_sm()
-                .text_color(theme.text.muted)
-                .child("This Window"),
-        )
-        .child(open_list)
-        .child(div().w_full().h(px(1.0)).bg(theme.borders.border_subtle))
-        .child(
-            div()
-                .px(px(4.0))
-                .text_ui_sm()
-                .text_color(theme.text.muted)
-                .child("Recent Projects"),
-        )
-        .child(recent_list)
-        .child(div().w_full().h(px(1.0)).bg(theme.borders.border_subtle))
+        .child(ListSeparator::new().render(theme))
+        .child(ListSubHeader::new("This Window").render(theme))
+        .child(open_list.render())
+        .child(ListSeparator::new().render(theme))
+        .child(ListSubHeader::new("Recent Projects").render(theme))
+        .child(recent_list.render())
+        .child(ListSeparator::new().render(theme))
         .child(
             div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
-                .child(open_folder_btn.render(theme))
-                .child(remote_btn.render(theme)),
+                .child(open_folder_row.render(theme))
+                .child(remote_row.render(theme)),
         );
 
     let mut popover =

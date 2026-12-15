@@ -1,11 +1,13 @@
 //! Pure GPUI Main Menu & Theme Submenu popup (Stage 4).
 
-use crate::components::ui::PopoverContainer;
-use crate::theme::{GpuiTheme, StyledTypography};
+use crate::components::ui::{
+    Label, LabelColor, LabelSize, LineHeightStyle, ListItem, ListSeparator, PopoverContainer,
+};
+use crate::theme::GpuiTheme;
 use crate::views::TITLEBAR_HEIGHT;
 use gpui::{
-    canvas, div, px, transparent_black, AnyElement, App, Bounds, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, px, AnyElement, App, Bounds, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Styled, Window,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -17,7 +19,6 @@ use uwu_ui_core::theme::list_themes;
 const MAIN_MENU_WIDTH: f32 = 256.0;
 const THEME_SUBMENU_WIDTH: f32 = 232.0;
 const MENU_ITEM_HEIGHT: f32 = 28.0;
-const SUBMENU_ITEM_HEIGHT: f32 = 26.0;
 
 /// Callback invoked when a main menu item dispatches an [`AppAction`].
 pub type MenuActionCallback = Rc<dyn Fn(AppAction, &mut Window, &mut App) + 'static>;
@@ -47,7 +48,6 @@ pub struct MainMenuCallbacks {
 pub struct MenuActionItem {
     pub id: String,
     pub label: String,
-    pub icon: IconName,
     pub shortcut: Option<&'static str>,
     pub divider_before: bool,
     pub action: Option<AppAction>,
@@ -84,75 +84,42 @@ impl ThemeSubmenuPreviewState {
     }
 }
 
-/// Builds the list of Main Menu items based on whether an active session is open.
-pub fn build_main_menu_items(has_active_session: bool) -> Vec<MenuActionItem> {
-    let mut items = Vec::with_capacity(7);
-    items.push(MenuActionItem {
-        id: "open-local-folder".to_string(),
-        label: "Open Local Folder...".to_string(),
-        icon: IconName::FolderOpen,
-        shortcut: None,
-        divider_before: false,
-        action: Some(AppAction::OpenLocalFolder),
-        opens_theme_submenu: false,
-    });
-    items.push(MenuActionItem {
-        id: "remote-servers".to_string(),
-        label: "Open Remote Folder...".to_string(),
-        icon: IconName::Server,
-        shortcut: None,
-        divider_before: false,
-        action: Some(AppAction::OpenRemoteServersModal),
-        opens_theme_submenu: false,
-    });
-    if has_active_session {
-        items.push(MenuActionItem {
-            id: "columns".to_string(),
-            label: "Columns".to_string(),
-            icon: IconName::TableColumns,
-            shortcut: Some("Alt+C"),
-            divider_before: true,
-            action: Some(AppAction::OpenColumnsModal),
+/// Builds the list of Main Menu items (`About uwulog`, `Keyboard Shortcuts`, `Theme`, `Quit`).
+pub fn build_main_menu_items(_has_active_session: bool) -> Vec<MenuActionItem> {
+    vec![
+        MenuActionItem {
+            id: "about".to_string(),
+            label: "About uwulog".to_string(),
+            shortcut: None,
+            divider_before: false,
+            action: Some(AppAction::OpenAboutModal),
             opens_theme_submenu: false,
-        });
-    }
-    items.push(MenuActionItem {
-        id: "keymap".to_string(),
-        label: "Keyboard Shortcuts".to_string(),
-        icon: IconName::Settings,
-        shortcut: Some("Ctrl+K"),
-        divider_before: !has_active_session,
-        action: Some(AppAction::OpenKeymapModal),
-        opens_theme_submenu: false,
-    });
-    items.push(MenuActionItem {
-        id: "theme".to_string(),
-        label: "Theme".to_string(),
-        icon: IconName::Screen,
-        shortcut: None,
-        divider_before: false,
-        action: None,
-        opens_theme_submenu: true,
-    });
-    items.push(MenuActionItem {
-        id: "about".to_string(),
-        label: "About uwulog".to_string(),
-        icon: IconName::Box,
-        shortcut: None,
-        divider_before: true,
-        action: Some(AppAction::OpenAboutModal),
-        opens_theme_submenu: false,
-    });
-    items.push(MenuActionItem {
-        id: "quit".to_string(),
-        label: "Quit".to_string(),
-        icon: IconName::Close,
-        shortcut: Some("Ctrl+Q"),
-        divider_before: false,
-        action: Some(AppAction::QuitApp),
-        opens_theme_submenu: false,
-    });
-    items
+        },
+        MenuActionItem {
+            id: "keymap".to_string(),
+            label: "Keyboard Shortcuts".to_string(),
+            shortcut: None,
+            divider_before: false,
+            action: Some(AppAction::OpenKeymapModal),
+            opens_theme_submenu: false,
+        },
+        MenuActionItem {
+            id: "theme".to_string(),
+            label: "Theme".to_string(),
+            shortcut: None,
+            divider_before: false,
+            action: None,
+            opens_theme_submenu: true,
+        },
+        MenuActionItem {
+            id: "quit".to_string(),
+            label: "Quit".to_string(),
+            shortcut: None,
+            divider_before: false,
+            action: Some(AppAction::QuitApp),
+            opens_theme_submenu: false,
+        },
+    ]
 }
 
 /// Renders the stateless Main Menu (and optional Theme Submenu) for tests and snapshots.
@@ -185,92 +152,50 @@ pub fn render_main_menu_popup_interactive(
     let is_theme_open = overlays.is_open(OverlayLayer::ThemeSubmenu);
     let active_check_id = committed_theme_id.unwrap_or(theme.id.as_str());
 
-    let mut menu_list = div().w_full().flex().flex_col().gap(px(2.0));
+    let mut menu_list = div().w_full().flex().flex_col();
     let mut theme_row_y_offset = 0.0_f32;
     let mut running_y = 0.0_f32;
 
     for item in &items {
         if item.divider_before {
-            menu_list = menu_list.child(
-                div()
-                    .w_full()
-                    .h(px(1.0))
-                    .my(px(3.0))
-                    .bg(theme.borders.border_subtle),
-            );
+            menu_list = menu_list.child(ListSeparator::new().my(px(3.0)).render(theme));
             running_y += 9.0;
         }
         if item.opens_theme_submenu {
             theme_row_y_offset = running_y;
         }
-        running_y += MENU_ITEM_HEIGHT + 2.0;
+        running_y += MENU_ITEM_HEIGHT;
 
         let is_selected = item.opens_theme_submenu && is_theme_open;
-        let base_bg = if is_selected {
-            theme.surfaces.surface1
-        } else {
-            transparent_black()
-        };
-        let hover_bg = theme.surfaces.surface1;
-
-        let mut row = div()
-            .id(SharedString::from(format!("main-menu-item-{}", item.id)))
-            .w_full()
-            .h(px(MENU_ITEM_HEIGHT))
+        let mut row = ListItem::new(format!("main-menu-item-{}", item.id))
+            .selected(is_selected)
+            .height(px(MENU_ITEM_HEIGHT))
             .px(px(8.0))
-            .rounded(px(4.0))
-            .bg(base_bg)
-            .flex()
-            .items_center()
-            .justify_between()
             .gap(px(8.0))
-            .cursor_pointer()
-            .text_ui()
-            .ui_label_line_height()
-            .text_color(theme.text.primary)
-            .hover(move |s| s.bg(hover_bg))
+            .relative()
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        gpui_svg(item.icon)
-                            .size(px(13.0))
-                            .flex_shrink_0()
-                            .text_color(if is_selected {
-                                theme.text.accent
-                            } else {
-                                theme.text.muted
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(item.label.clone()),
-                    ),
+                div().flex_1().min_w_0().child(
+                    Label::new(item.label.clone())
+                        .line_height_style(LineHeightStyle::UiLabel)
+                        .truncate(),
+                ),
             );
 
         if let Some(shortcut) = item.shortcut {
-            row = row.child(
-                div()
-                    .flex_shrink_0()
-                    .font_buffer()
-                    .text_ui_sm()
-                    .ui_label_line_height()
-                    .text_color(theme.text.muted)
-                    .child(shortcut),
+            row = row.end_slot(
+                div().flex_shrink_0().child(
+                    Label::new(shortcut)
+                        .buffer_font()
+                        .size(LabelSize::Small)
+                        .color(LabelColor::Muted)
+                        .line_height_style(LineHeightStyle::UiLabel)
+                        .single_line(),
+                ),
             );
         }
 
         if item.opens_theme_submenu {
-            row = row.child(
+            row = row.end_slot(
                 gpui_svg(IconName::ChevronRight)
                     .size(px(12.0))
                     .text_color(theme.text.muted)
@@ -278,7 +203,7 @@ pub fn render_main_menu_popup_interactive(
             );
             if let Some(ref bounds_cell) = callbacks.theme_item_bounds {
                 let cell = Rc::clone(bounds_cell);
-                row = row.child(
+                row = row.overlay_child(
                     canvas(
                         move |bounds, _window, cx| {
                             if cell.replace(Some(bounds)).is_none() {
@@ -297,7 +222,7 @@ pub fn render_main_menu_popup_interactive(
                 let cb_click = Rc::clone(toggle_cb);
                 let cb_hover = Rc::clone(toggle_cb);
                 row = row
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    .on_mouse_down(move |_, window, cx| {
                         cx.stop_propagation();
                         cb_click(true, window, cx);
                     })
@@ -310,7 +235,7 @@ pub fn render_main_menu_popup_interactive(
         } else {
             if let (Some(action), Some(ref act_cb)) = (item.action.clone(), &callbacks.on_action) {
                 let cb = Rc::clone(act_cb);
-                row = row.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                row = row.on_mouse_down(move |_, window, cx| {
                     cx.stop_propagation();
                     cb(action.clone(), window, cx);
                 });
@@ -327,7 +252,7 @@ pub fn render_main_menu_popup_interactive(
             }
         }
 
-        menu_list = menu_list.child(row);
+        menu_list = menu_list.child(row.render(theme));
     }
 
     let menu_est_h = (running_y + 18.0).min(380.0);
@@ -351,47 +276,24 @@ pub fn render_main_menu_popup_interactive(
     }
 
     let themes = list_themes();
-    let mut sub_list = div().w_full().flex().flex_col().gap(px(2.0));
+    let mut sub_list = div().w_full().flex().flex_col();
     for t in &themes {
         let is_active = t.id == active_check_id;
-        let base_bg = if is_active {
-            theme.surfaces.surface1
-        } else {
-            transparent_black()
-        };
-        let hover_bg = theme.surfaces.surface1;
-        let fg = if is_active {
-            theme.text.accent
-        } else {
-            theme.text.primary
-        };
+        let label = Label::new(t.name.clone())
+            .color(if is_active {
+                LabelColor::Accent
+            } else {
+                LabelColor::Primary
+            })
+            .line_height_style(LineHeightStyle::UiLabel)
+            .truncate();
 
-        let mut row = div()
-            .id(SharedString::from(format!("theme-submenu-item-{}", t.id)))
-            .w_full()
-            .h(px(SUBMENU_ITEM_HEIGHT))
-            .px(px(8.0))
-            .rounded(px(4.0))
-            .bg(base_bg)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(6.0))
-            .cursor_pointer()
-            .text_ui()
-            .ui_label_line_height()
-            .text_color(fg)
-            .hover(move |s| s.bg(hover_bg))
-            .child(
-                div()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(t.name.clone()),
-            );
+        let mut row = ListItem::new(format!("theme-submenu-item-{}", t.id))
+            .selected(is_active)
+            .child(div().flex_1().min_w_0().child(label));
 
         if is_active {
-            row = row.child(
+            row = row.end_slot(
                 gpui_svg(IconName::Check)
                     .size(px(12.0))
                     .text_color(theme.text.accent)
@@ -412,13 +314,13 @@ pub fn render_main_menu_popup_interactive(
         if let Some(ref commit_cb) = callbacks.on_theme_commit {
             let cb = Rc::clone(commit_cb);
             let tid = t.id.clone();
-            row = row.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            row = row.on_mouse_down(move |_, window, cx| {
                 cx.stop_propagation();
                 cb(tid.clone(), window, cx);
             });
         }
 
-        sub_list = sub_list.child(row);
+        sub_list = sub_list.child(row.render(theme));
     }
 
     let (sub_x, sub_y) = if let Some(b) = callbacks
@@ -438,7 +340,7 @@ pub fn render_main_menu_popup_interactive(
             .unwrap_or(TITLEBAR_HEIGHT + 4.0);
         (main_x + MAIN_MENU_WIDTH + 4.0, main_y + theme_row_y_offset)
     };
-    let submenu_est_h = (themes.len() as f32 * (SUBMENU_ITEM_HEIGHT + 2.0) + 18.0).min(360.0);
+    let submenu_est_h = (themes.len() as f32 * MENU_ITEM_HEIGHT + 18.0).min(360.0);
     let mut sub_popover = PopoverContainer::new("main-menu-theme-submenu", sub_x, sub_y)
         .width(THEME_SUBMENU_WIDTH)
         .max_height(submenu_est_h)

@@ -1,6 +1,7 @@
 pub mod environment;
 pub mod remote;
 pub mod session;
+pub mod settings;
 pub mod store;
 pub mod workspace;
 
@@ -10,6 +11,10 @@ pub use remote::{
     ServerConnection, SshConnection, SshConnectionOptions, WslConnection, WslConnectionOptions,
 };
 pub use session::{SourceConfig, SourceType, WorkspaceSession};
+pub use settings::{
+    normalize_zoom_factor, AppSettings, DEFAULT_UI_ZOOM_FACTOR, MAX_UI_ZOOM_FACTOR,
+    MIN_UI_ZOOM_FACTOR,
+};
 pub use store::WorkspaceStore;
 pub use uwu_icons::IconName;
 pub use workspace::{

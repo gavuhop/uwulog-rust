@@ -88,14 +88,14 @@ mod modal_integration_tests {
             _ => 0,
         });
 
-        let cap_plus = cx
-            .debug_bounds("launch-cap-plus")
-            .expect("capacity plus bounds");
-        cx.simulate_click(cap_plus.center(), gpui::Modifiers::default());
-        let limit_minus = cx
-            .debug_bounds("launch-limit-minus")
-            .expect("display limit minus bounds");
-        cx.simulate_click(limit_minus.center(), gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            if let Some(ActiveModal::Launch(ref m)) = shell.active_modal {
+                m.update(cx, |modal, cx| {
+                    modal.adjust_capacity(10_000, cx);
+                    modal.adjust_display_limit(-1_000, cx);
+                });
+            }
+        });
         cx.refresh().expect("refresh before final apply");
 
         let apply_btn2 = cx
@@ -154,11 +154,11 @@ mod modal_integration_tests {
         cx.simulate_click(clear_btn.center(), gpui::Modifiers::default());
         cx.refresh().expect("refresh after clear filter");
 
-        // Hide all then Show all
-        let hide_all = cx
-            .debug_bounds("columns-modal-hide-all")
-            .expect("hide all button");
-        cx.simulate_click(hide_all.center(), gpui::Modifiers::default());
+        // Master toggle hides all columns, then clicking again shows all columns
+        let master_toggle = cx
+            .debug_bounds("columns-modal-master-toggle")
+            .expect("master toggle row");
+        cx.simulate_click(master_toggle.center(), gpui::Modifiers::default());
         view.read_with(cx, |shell, cx| {
             let all_hidden = match shell.active_modal {
                 Some(ActiveModal::Columns(ref m)) => {
@@ -169,17 +169,83 @@ mod modal_integration_tests {
             assert!(all_hidden);
         });
 
-        let show_all = cx
-            .debug_bounds("columns-modal-show-all")
-            .expect("show all button");
-        cx.simulate_click(show_all.center(), gpui::Modifiers::default());
-        cx.refresh().expect("refresh after show all");
+        cx.simulate_click(master_toggle.center(), gpui::Modifiers::default());
+        cx.refresh().expect("refresh after master show all");
 
-        // Click child reorder-down button on row 0: must swap row 0 <-> row 1 WITHOUT hijacking row visibility toggle!
-        let down_btn = cx
-            .debug_bounds("col-row-down-0")
-            .expect("row 0 down reorder button");
-        cx.simulate_click(down_btn.center(), gpui::Modifiers::default());
+        // Clicking the middle of row 0 without dragging toggles visibility (and clicking again restores it)
+        let row0 = cx.debug_bounds("col-modal-row-0").expect("row 0 bounds");
+        let row1 = cx.debug_bounds("col-modal-row-1").expect("row 1 bounds");
+        cx.simulate_mouse_down(
+            row0.center(),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        cx.simulate_mouse_up(
+            row0.center(),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        view.read_with(cx, |shell, cx| {
+            let visible = match shell.active_modal {
+                Some(ActiveModal::Columns(ref m)) => m.read(cx).draft().columns[0].visible,
+                _ => panic!("columns modal"),
+            };
+            assert!(!visible, "Clean click on row middle must toggle visibility");
+        });
+        cx.simulate_mouse_down(
+            row0.center(),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        cx.simulate_mouse_up(
+            row0.center(),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+
+        // Grabbing the middle of row 0 and dragging downward past row 1 reorders WITHOUT toggling visibility
+        cx.simulate_mouse_down(
+            row0.center(),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        cx.simulate_mouse_move(
+            row1.center(),
+            Some(gpui::MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        view.read_with(cx, |shell, cx| {
+            let (dragging, level_animating) = match shell.active_modal {
+                Some(ActiveModal::Columns(ref m)) => {
+                    let modal = m.read(cx);
+                    (
+                        modal.is_dragging(),
+                        modal
+                            .draft()
+                            .animations
+                            .is_animating("level", std::time::Instant::now()),
+                    )
+                }
+                _ => panic!("columns modal"),
+            };
+            assert!(dragging, "Dragging from row middle must activate drag mode");
+            assert!(
+                level_animating,
+                "Displaced sibling row must animate smoothly after swap"
+            );
+        });
+        cx.simulate_mouse_up(
+            row1.center(),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
         view.read_with(cx, |shell, cx| {
             let draft = match shell.active_modal {
                 Some(ActiveModal::Columns(ref m)) => m.read(cx).draft(),
@@ -189,7 +255,7 @@ mod modal_integration_tests {
             assert_eq!(draft.columns[1].name, "timestamp");
             assert!(
                 draft.columns[0].visible && draft.columns[1].visible,
-                "Clicking child reorder button must NOT toggle row visibility"
+                "Dragging row middle must NOT toggle row visibility"
             );
         });
 
@@ -802,6 +868,80 @@ mod modal_integration_tests {
         assert!(
             f32::from(km_save.bottom()) <= 500.0 && f32::from(km_save.top()) >= 0.0,
             "KeymapModal footer button must stay inside 800x500 viewport (bounds={km_save:?})"
+        );
+    }
+
+    #[gpui::test]
+    fn columns_modal_last_item_stays_scrollable_and_unclipped_when_zoomed_in(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let _rt_guard = rt.enter();
+        let (view, cx) = cx.add_window_view(GpuiShellRoot::new);
+        cx.simulate_window_resize(cx.window_handle(), size(px(1024.0), px(640.0)));
+
+        let ws = Workspace::new(
+            "columns-zoom-scroll",
+            WorkspaceLocation::local("/tmp/columns-zoom-scroll"),
+            SourceType::Process,
+        );
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::OpenWorkspace(Box::new(ws)), cx));
+            if let Some(session) = shell.active_session_mut() {
+                for i in 0..12 {
+                    session
+                        .view
+                        .shared
+                        .columns
+                        .columns
+                        .push(uwu_ui_core::state::ColumnItem {
+                            name: format!("extra_col_{i}"),
+                            visible: true,
+                            width: 120.0,
+                        });
+                }
+            }
+        });
+        // Zoom in repeatedly (simulating Ctrl+) so rem sizes grow significantly
+        cx.simulate_keystrokes("ctrl-= ctrl-= ctrl-= ctrl-= ctrl-= ctrl-= ctrl-= ctrl-=");
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::OpenColumnsModal, cx));
+        });
+        cx.refresh().expect("refresh zoomed columns modal");
+
+        let list_bounds = cx
+            .debug_bounds("columns-modal-list-scroll")
+            .expect("columns-modal-list-scroll bounds");
+        let apply_bounds = cx
+            .debug_bounds("columns-modal-apply-btn")
+            .expect("columns-modal-apply-btn bounds");
+
+        assert!(
+            f32::from(list_bounds.size.height) > 40.0,
+            "list scroll viewport must remain usable when zoomed (bounds={list_bounds:?})"
+        );
+        assert!(
+            f32::from(list_bounds.bottom()) < f32::from(apply_bounds.top()),
+            "list scroll viewport must shrink above modal footer instead of being clipped by ModalContainer overflow_hidden (list={list_bounds:?}, apply={apply_bounds:?})"
+        );
+
+        // Scroll down to the bottom of the list and verify the last row is visible inside the list viewport
+        let scroll_center = list_bounds.center();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: scroll_center,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-4000.0))),
+            modifiers: gpui::Modifiers::none(),
+            ..Default::default()
+        });
+        cx.refresh().expect("refresh after scrolling columns list");
+
+        let last_row_bounds = cx
+            .debug_bounds("col-modal-row-14")
+            .expect("last column row (index 14) bounds after scrolling to bottom");
+        assert!(
+            f32::from(last_row_bounds.bottom()) <= f32::from(list_bounds.bottom()) + 2.0
+                && f32::from(last_row_bounds.top()) >= f32::from(list_bounds.top()) - 2.0,
+            "last item must be fully visible inside the scroll container when scrolled to bottom (last_row={last_row_bounds:?}, list={list_bounds:?})"
         );
     }
 

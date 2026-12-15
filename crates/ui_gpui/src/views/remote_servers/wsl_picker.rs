@@ -127,14 +127,7 @@ pub fn render_wsl_picker_subview_interactive(
 
     let scroll_h =
         calculate_adaptive_scroll_height(available_distros.len(), 30.0, max_list_height.max(120.0));
-    let mut list = div()
-        .id("remote-wsl-distros-scroll")
-        .w_full()
-        .max_h(px(scroll_h))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(2.0));
+    let mut list = div().w_full().flex().flex_col();
 
     for (idx, distro) in available_distros.iter().enumerate() {
         let already_added = store.find_wsl_connection(distro).is_some();
@@ -164,5 +157,13 @@ pub fn render_wsl_picker_subview_interactive(
         ));
     }
 
-    root.child(list).into_any_element()
+    root.child(
+        div()
+            .id("remote-wsl-distros-scroll")
+            .w_full()
+            .max_h(px(scroll_h))
+            .overflow_y_scroll()
+            .child(list),
+    )
+    .into_any_element()
 }

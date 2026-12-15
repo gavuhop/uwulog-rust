@@ -277,7 +277,8 @@ impl GpuiShellRoot {
         match action {
             AppAction::SwitchTheme(theme_id) => {
                 if self.set_theme(&theme_id, cx) {
-                    self.workspace_store.active_theme = Some(theme_id);
+                    self.app_settings.set_theme(theme_id);
+                    let _ = self.app_settings.save();
                     true
                 } else {
                     false
@@ -355,6 +356,7 @@ impl GpuiShellRoot {
                             self.project_picker_input
                                 .update(cx, |input, cx| input.clear(cx));
                             self.project_picker_selected_index = 0;
+                            self.project_picker_show_selection = false;
                         }
                         OverlayLayer::SourceSwitcher => {
                             self.source_switcher_scan_task = None;
@@ -489,14 +491,18 @@ impl GpuiShellRoot {
                 }
             }
             AppAction::FocusSearch => {
-                if let Some(session) = self.active_session_mut() {
-                    session.view.search.focus_requested = false;
+                if self.active_session().is_some() {
+                    self.dismiss_transient_popups(cx);
+                    if let Some(session) = self.active_session_mut() {
+                        session.view.search.focus_requested = false;
+                    }
                     self.search_focused = true;
                     self.pending_focus_restore = None;
                     self.sync_search_input_from_active_session(cx);
                     self.search_input.select_all();
                     self.search_input_entity
                         .update(cx, |input, cx| input.select_all(cx));
+                    self.refresh_search_autocomplete_for_active_session();
                     if let Some(w) = window.as_deref_mut() {
                         let search_handle = self.search_input_entity.read(cx).focus_handle(cx);
                         w.focus(&search_handle, cx);
@@ -508,11 +514,19 @@ impl GpuiShellRoot {
                 }
             }
             AppAction::ToggleSearchHistory => {
-                if let Some(session) = self.active_session_mut() {
-                    let opened = session.view.search.history.toggle_popup();
-                    if opened {
-                        session.view.search.autocomplete.is_open = false;
-                        session.view.search.autocomplete.suggestions.clear();
+                let was_open = self.active_session().map(|s| s.view.search.history.is_open);
+                if let Some(was_open) = was_open {
+                    if was_open {
+                        if let Some(session) = self.active_session_mut() {
+                            session.view.search.history.is_open = false;
+                        }
+                    } else {
+                        self.dismiss_transient_popups(cx);
+                        if let Some(session) = self.active_session_mut() {
+                            session.view.search.history.is_open = true;
+                            session.view.search.autocomplete.is_open = false;
+                            session.view.search.autocomplete.suggestions.clear();
+                        }
                     }
                     cx.notify();
                     true
@@ -611,21 +625,29 @@ impl GpuiShellRoot {
                 }
             }
             AppAction::AutocompleteNext => {
-                if let Some(session) = self.active_session_mut() {
+                let next_idx = if let Some(session) = self.active_session_mut() {
                     if session.view.search.autocomplete.is_open
                         && !session.view.search.autocomplete.suggestions.is_empty()
                     {
                         session.view.search.autocomplete.selected_index =
                             (session.view.search.autocomplete.selected_index + 1)
                                 % session.view.search.autocomplete.suggestions.len();
-                        cx.notify();
-                        return true;
+                        Some(session.view.search.autocomplete.selected_index)
+                    } else {
+                        None
                     }
+                } else {
+                    None
+                };
+                if let Some(idx) = next_idx {
+                    self.autocomplete_scroll_handle.scroll_to_item(idx);
+                    cx.notify();
+                    return true;
                 }
                 false
             }
             AppAction::AutocompletePrev => {
-                if let Some(session) = self.active_session_mut() {
+                let prev_idx = if let Some(session) = self.active_session_mut() {
                     if session.view.search.autocomplete.is_open
                         && !session.view.search.autocomplete.suggestions.is_empty()
                     {
@@ -635,9 +657,17 @@ impl GpuiShellRoot {
                         } else {
                             session.view.search.autocomplete.selected_index -= 1;
                         }
-                        cx.notify();
-                        return true;
+                        Some(session.view.search.autocomplete.selected_index)
+                    } else {
+                        None
                     }
+                } else {
+                    None
+                };
+                if let Some(idx) = prev_idx {
+                    self.autocomplete_scroll_handle.scroll_to_item(idx);
+                    cx.notify();
+                    return true;
                 }
                 false
             }
@@ -654,6 +684,7 @@ impl GpuiShellRoot {
                             .cloned()
                         {
                             session.view.search.apply_autocomplete_suggestion(&item);
+                            session.view.search.autocomplete.just_applied = false;
                             session.view.search.mark_needs_search();
                             Some(session.view.search.query.clone())
                         } else {
@@ -669,6 +700,7 @@ impl GpuiShellRoot {
                     self.search_input.set_text(updated.clone());
                     self.search_input_entity
                         .update(cx, |input, cx| input.set_text(updated, cx));
+                    self.autocomplete_scroll_handle.scroll_to_item(0);
                     self.spawn_search(cx);
                     cx.notify();
                     return true;
@@ -774,8 +806,7 @@ impl GpuiShellRoot {
                 true
             }
             AppAction::OpenLaunchModal => {
-                self.clear_context_menus();
-                self.close_main_menu_and_restore(cx);
+                self.dismiss_transient_popups(cx);
                 self.capture_previous_focus_for_overlay(window.as_deref_mut(), cx);
                 self.search_focused = false;
                 let draft = self
@@ -859,8 +890,7 @@ impl GpuiShellRoot {
                 true
             }
             AppAction::OpenAboutModal => {
-                self.clear_context_menus();
-                self.close_main_menu_and_restore(cx);
+                self.dismiss_transient_popups(cx);
                 self.capture_previous_focus_for_overlay(window.as_deref_mut(), cx);
                 self.search_focused = false;
                 let modal =
@@ -910,8 +940,7 @@ impl GpuiShellRoot {
                     .unwrap_or_else(|| draft.columns.clone());
                 self.columns_initial_compat = Some(draft.columns.clone());
 
-                self.clear_context_menus();
-                self.close_main_menu_and_restore(cx);
+                self.dismiss_transient_popups(cx);
                 self.capture_previous_focus_for_overlay(window.as_deref_mut(), cx);
                 self.search_focused = false;
                 let modal = cx.new(|cx| {
@@ -976,8 +1005,7 @@ impl GpuiShellRoot {
                 self.apply_columns_list(cols, window, cx)
             }
             AppAction::OpenKeymapModal => {
-                self.clear_context_menus();
-                self.close_main_menu_and_restore(cx);
+                self.dismiss_transient_popups(cx);
                 self.capture_previous_focus_for_overlay(window.as_deref_mut(), cx);
                 self.search_focused = false;
                 let modal = cx.new(|cx| KeymapModal::new(&self.keymap, self.theme.clone(), cx));
@@ -1036,9 +1064,7 @@ impl GpuiShellRoot {
                     self.close_main_menu_and_restore(cx);
                     self.restore_focus_after_overlay(window.as_deref_mut(), cx);
                 } else {
-                    self.clear_context_menus();
-                    self.close_project_picker_internal(cx);
-                    self.close_source_switcher_internal();
+                    self.dismiss_transient_popups(cx);
                     self.capture_previous_focus_for_overlay(window.as_deref_mut(), cx);
                     self.overlays.push(OverlayLayer::MainMenu);
                     self.focus_active_overlay(window.as_deref_mut(), cx);
@@ -1058,14 +1084,12 @@ impl GpuiShellRoot {
                     self.close_project_picker_internal(cx);
                     self.restore_focus_after_overlay(window.as_deref_mut(), cx);
                 } else {
-                    self.clear_context_menus();
-                    self.close_main_menu_and_restore(cx);
-                    self.close_source_switcher_internal();
-                    self.close_remote_servers_internal();
+                    self.dismiss_transient_popups(cx);
                     self.capture_previous_focus_for_overlay(window.as_deref_mut(), cx);
                     self.project_picker_input
                         .update(cx, |input, cx| input.clear(cx));
                     self.project_picker_selected_index = 0;
+                    self.project_picker_show_selection = false;
                     self.overlays.push(OverlayLayer::ProjectPicker);
                     self.focus_active_overlay(window.as_deref_mut(), cx);
                 }
@@ -1086,10 +1110,7 @@ impl GpuiShellRoot {
                     self.close_source_switcher_internal();
                     self.restore_focus_after_overlay(window.as_deref_mut(), cx);
                 } else {
-                    self.clear_context_menus();
-                    self.close_main_menu_and_restore(cx);
-                    self.close_project_picker_internal(cx);
-                    self.close_remote_servers_internal();
+                    self.dismiss_transient_popups(cx);
                     self.capture_previous_focus_for_overlay(window.as_deref_mut(), cx);
                     self.overlays.push(OverlayLayer::SourceSwitcher);
                     self.focus_active_overlay(window.as_deref_mut(), cx);
@@ -1202,6 +1223,15 @@ impl GpuiShellRoot {
                 }
             }
             AppAction::CopySelectedLog => {
+                if let Some(selected) = self
+                    .detail_inspector
+                    .read(cx)
+                    .selected_text()
+                    .map(str::to_string)
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                    return true;
+                }
                 let copied = self.copy_selected_log_to_clipboard(cx);
                 if copied {
                     cx.notify();
@@ -1533,14 +1563,16 @@ impl GpuiShellRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.zoom_factor = (self.zoom_factor + delta).clamp(0.6, 2.5);
+        self.zoom_factor = self.app_settings.set_zoom_factor(self.zoom_factor + delta);
         window.set_rem_size(px(16.0 * self.zoom_factor * cx.text_scale_factor()));
+        let _ = self.app_settings.save();
         cx.notify();
     }
 
     pub(super) fn reset_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.zoom_factor = 1.0;
-        window.set_rem_size(px(16.0 * cx.text_scale_factor()));
+        self.zoom_factor = self.app_settings.set_zoom_factor(DEFAULT_UI_ZOOM_FACTOR);
+        window.set_rem_size(px(16.0 * self.zoom_factor * cx.text_scale_factor()));
+        let _ = self.app_settings.save();
         cx.notify();
     }
 
@@ -1583,12 +1615,14 @@ impl GpuiShellRoot {
                 );
                 let total = open_list.len() + recent_list.len();
                 if total > 0 {
-                    self.project_picker_selected_index = if self.project_picker_selected_index == 0
+                    if !self.project_picker_show_selection
+                        || self.project_picker_selected_index == 0
                     {
-                        total - 1
+                        self.project_picker_selected_index = total - 1;
                     } else {
-                        self.project_picker_selected_index - 1
-                    };
+                        self.project_picker_selected_index -= 1;
+                    }
+                    self.project_picker_show_selection = true;
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -1602,8 +1636,13 @@ impl GpuiShellRoot {
                 );
                 let total = open_list.len() + recent_list.len();
                 if total > 0 {
-                    self.project_picker_selected_index =
-                        (self.project_picker_selected_index + 1) % total;
+                    if !self.project_picker_show_selection {
+                        self.project_picker_selected_index = 0;
+                    } else {
+                        self.project_picker_selected_index =
+                            (self.project_picker_selected_index + 1) % total;
+                    }
+                    self.project_picker_show_selection = true;
                     cx.notify();
                 }
                 cx.stop_propagation();

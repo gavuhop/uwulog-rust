@@ -111,7 +111,7 @@ impl CountBadge {
             .gap(ui_rem(4.0))
             .bg(bg)
             .text_color(fg)
-            .text_ui_sm()
+            .text_ui()
             .ui_label_line_height();
 
         if self.framed {

@@ -133,7 +133,8 @@ impl GpuiShellRoot {
         self.source_switcher_scan_task = None;
         self.source_switcher_state.reset();
 
-        self.workspace_store.active_theme = Some(self.theme.id.clone());
+        self.app_settings.set_theme(self.theme.id.clone());
+        self.app_settings.set_zoom_factor(self.zoom_factor);
 
         let write_to_disk = persist_to_disk && cfg!(not(test));
 
@@ -164,6 +165,7 @@ impl GpuiShellRoot {
 
         if write_to_disk {
             let _ = self.workspace_store.save();
+            let _ = self.app_settings.save();
         }
     }
 
@@ -316,6 +318,8 @@ impl GpuiShellRoot {
     pub(super) fn open_workspace_window_async(&self, ws: Workspace, cx: &mut Context<Self>) {
         let mut inherited_store = self.workspace_store.clone();
         inherited_store.add_or_update(ws.clone());
+        let inherited_settings = self.app_settings.clone();
+        let inherited_zoom = self.zoom_factor;
         let prebuilt_session = tokio::runtime::Handle::try_current().ok().map(|rt| {
             let mut gui_session = GuiSession::from_workspace(
                 &ws,
@@ -329,24 +333,16 @@ impl GpuiShellRoot {
             gui_session
         });
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Uwu Log".into()),
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
-            window_decorations: Some(WindowDecorations::Client),
-            app_owns_titlebar_drag: true,
-            window_min_size: Some(size(px(800.0), px(500.0))),
-            ..Default::default()
-        };
+        let options = crate::build_window_options(bounds);
         cx.spawn(async move |_this, cx| {
             let _ = cx
                 .open_window(options, move |window, cx| {
                     let root_entity = cx.new(|cx| {
                         let mut root = GpuiShellRoot::new(window, cx);
                         root.workspace_store = inherited_store;
+                        root.app_settings = inherited_settings;
+                        root.zoom_factor = inherited_zoom;
+                        window.set_rem_size(px(16.0 * root.zoom_factor * cx.text_scale_factor()));
                         if let Some(gui_session) = prebuilt_session {
                             root.sessions.insert(0, gui_session);
                             root.active_session_index = 0;
@@ -369,11 +365,24 @@ impl GpuiShellRoot {
         .detach();
     }
 
-    /// Constructs [`GpuiShellRoot`] with parsed CLI args and a persisted [`WorkspaceStore`],
-    /// restoring active theme, open workspaces (or CLI target), and environment loaders.
+    /// Constructs [`GpuiShellRoot`] with parsed CLI args and a persisted [`WorkspaceStore`]
+    /// using default [`AppSettings`].
     pub fn new_with_startup(
         cli: uwu_ui_core::cli::CliArgs,
+        store: WorkspaceStore,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_startup_and_settings(cli, store, AppSettings::default(), window, cx)
+    }
+
+    /// Constructs [`GpuiShellRoot`] with parsed CLI args, a persisted [`WorkspaceStore`], and
+    /// persisted [`AppSettings`], restoring active theme, UI zoom factor, open workspaces
+    /// (or CLI target), and environment loaders.
+    pub fn new_with_startup_and_settings(
+        cli: uwu_ui_core::cli::CliArgs,
         mut store: WorkspaceStore,
+        settings: AppSettings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -387,7 +396,7 @@ impl GpuiShellRoot {
 
         let mut shell = Self::new(window, cx);
 
-        if let Some(ref theme_id) = store.active_theme {
+        if let Some(ref theme_id) = settings.theme {
             if !uwu_ui_core::theme::is_builtin_theme(theme_id) {
                 let _ = uwu_ui_core::theme::load_theme_by_id(theme_id);
             }
@@ -396,6 +405,10 @@ impl GpuiShellRoot {
                 shell.theme = gpui_theme;
             }
         }
+
+        shell.zoom_factor = settings.effective_zoom_factor();
+        window.set_rem_size(px(16.0 * shell.zoom_factor * cx.text_scale_factor()));
+        shell.app_settings = settings;
 
         let rt_handle = tokio::runtime::Handle::try_current().ok();
 
@@ -511,6 +524,7 @@ impl GpuiShellRoot {
         self.column_resize_drag = None;
         self.detail_resize_drag = None;
         self.header_drag_pointer_x = None;
+        self.header_drag_pointer_y = None;
         self.autoscroll = None;
         self.autoscroll_pointer = None;
         self.autoscroll_stepped_on_move = false;
@@ -544,6 +558,7 @@ impl GpuiShellRoot {
         self.column_resize_drag = None;
         self.detail_resize_drag = None;
         self.header_drag_pointer_x = None;
+        self.header_drag_pointer_y = None;
         self.autoscroll = None;
         self.autoscroll_pointer = None;
         self.autoscroll_stepped_on_move = false;

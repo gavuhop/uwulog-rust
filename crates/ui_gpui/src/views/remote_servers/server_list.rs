@@ -244,14 +244,7 @@ pub fn render_remote_list_subview_interactive(
         max_list_height.max(120.0),
     );
 
-    let mut list_container = div()
-        .id("remote-servers-list-scroll")
-        .w_full()
-        .max_h(px(scroll_h))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(1.0));
+    let mut list_container = div().w_full().flex().flex_col();
 
     if items.is_empty() {
         list_container = list_container.child(render_remote_empty_state(
@@ -304,6 +297,13 @@ pub fn render_remote_list_subview_interactive(
         .gap(ui_rem(6.0))
         .child(search_el)
         .child(div().w_full().h(px(1.0)).bg(theme.borders.border_subtle))
-        .child(list_container)
+        .child(
+            div()
+                .id("remote-servers-list-scroll")
+                .w_full()
+                .max_h(px(scroll_h))
+                .overflow_y_scroll()
+                .child(list_container),
+        )
         .into_any_element()
 }

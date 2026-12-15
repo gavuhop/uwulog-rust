@@ -68,20 +68,12 @@ impl GpuiShellRoot {
         }
     }
 
-    /// Returns `true` when any overlay modal, cell context menu, autocomplete popup, or search
-    /// history popup is currently open and must occlude table scroll-wheel input.
+    /// Returns `true` when a blocking modal overlay is currently open and must occlude
+    /// table scroll-wheel input. Floating popovers (ProjectPicker, Autocomplete, History,
+    /// MainMenu, SourceSwitcher, context menus) only occlude scroll inside their own panel
+    /// bounds so users can scroll the table while hovering outside the popover.
     pub(super) fn has_blocking_scroll_overlay(&self) -> bool {
-        if !self.overlays.is_empty()
-            || self.cell_context_menu.is_some()
-            || self.field_context_menu.is_some()
-        {
-            return true;
-        }
-        self.active_session().is_some_and(|s| {
-            (s.view.search.autocomplete.is_open
-                && !s.view.search.autocomplete.suggestions.is_empty())
-                || s.view.search.history.is_open
-        })
+        self.is_blocking_modal_open()
     }
 
     /// Centrally evaluates [`should_trigger_reverse_pagination`] after any scroll or navigation
@@ -147,6 +139,7 @@ impl GpuiShellRoot {
     ) {
         self.cell_context_menu = None;
         self.header_drag_pointer_x = None;
+        self.header_drag_pointer_y = None;
         self.autoscroll = None;
         self.autoscroll_pointer = None;
         self.autoscroll_stepped_on_move = false;
@@ -169,6 +162,23 @@ impl GpuiShellRoot {
         pointer_x: f32,
         cx: &mut Context<Self>,
     ) {
+        self.begin_header_drag_at(
+            col_name,
+            width,
+            pointer_x,
+            crate::views::TITLEBAR_HEIGHT + crate::views::table::header::TABLE_HEADER_HEIGHT * 0.5,
+            cx,
+        );
+    }
+
+    pub fn begin_header_drag_at(
+        &mut self,
+        col_name: String,
+        width: f32,
+        pointer_x: f32,
+        pointer_y: f32,
+        cx: &mut Context<Self>,
+    ) {
         self.cell_context_menu = None;
         self.column_resize_drag = None;
         self.autoscroll = None;
@@ -181,6 +191,7 @@ impl GpuiShellRoot {
                 offset_x: Some(width * 0.5),
             });
             self.header_drag_pointer_x = Some(pointer_x);
+            self.header_drag_pointer_y = Some(pointer_y);
             cx.notify();
         }
     }
@@ -379,6 +390,7 @@ impl GpuiShellRoot {
             .is_some_and(|s| s.view.shared.columns.header_drag.is_some())
         {
             self.header_drag_pointer_x = Some(pointer_x);
+            self.header_drag_pointer_y = Some(pointer_y);
             cx.notify();
             return;
         }
@@ -415,6 +427,7 @@ impl GpuiShellRoot {
         }
 
         let drag_px = self.header_drag_pointer_x.take();
+        self.header_drag_pointer_y = None;
         if let Some(session) = self.active_session_mut() {
             if let Some(drag) = session.view.shared.columns.header_drag.take() {
                 let visible_cols: Vec<_> = session

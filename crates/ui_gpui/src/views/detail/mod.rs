@@ -1,6 +1,7 @@
 //! Pure GPUI Log Detail Inspector panel (Stage 4).
 
 pub mod fields;
+pub mod selection;
 pub mod text_box;
 
 use crate::components::ui::card::render_titled_card;
@@ -12,10 +13,11 @@ use fields::{
     OpenFieldContextMenu,
 };
 use gpui::{
-    div, px, AnyElement, App, Context, Empty, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    StatefulInteractiveElement, Styled, WeakEntity, Window,
+    div, px, AnyElement, App, ClipboardItem, Context, Empty, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity, Window,
 };
+use selection::{InspectorSelectionState, SelectableTextContext};
 use std::collections::HashMap;
 use std::rc::Rc;
 use text_box::render_text_box_interactive;
@@ -46,6 +48,7 @@ pub struct DetailCallbacks {
     pub on_toggle_beauty: Option<DetailBeautyToggleCallback>,
     pub on_copy_payload: Option<DetailCopyPayloadCallback>,
     pub on_resize_start: Option<DetailResizeStartCallback>,
+    pub selectable: Option<SelectableTextContext>,
 }
 
 /// Events emitted by [`DetailInspectorView`] to [`GpuiShellRoot`].
@@ -62,6 +65,7 @@ pub enum DetailInspectorEvent {
 pub struct DetailInspectorView {
     shell: WeakEntity<GpuiShellRoot>,
     focus_handle: FocusHandle,
+    selection: InspectorSelectionState,
 }
 
 impl DetailInspectorView {
@@ -69,6 +73,83 @@ impl DetailInspectorView {
         Self {
             shell,
             focus_handle: cx.focus_handle(),
+            selection: InspectorSelectionState::default(),
+        }
+    }
+
+    /// Returns the currently selected manual text slice inside the inspector, if any.
+    pub fn selected_text(&self) -> Option<&str> {
+        self.selection.selected_text()
+    }
+
+    /// Clears any active manual text selection inside the inspector.
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selection.active_item_id().is_some() || self.selection.is_dragging() {
+            self.selection.clear();
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layout_bounds_for(&self, item_id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let layouts = self.selection.layouts();
+        let map = layouts.borrow();
+        map.get(item_id).map(|layout| layout.bounds())
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selection.update_pointer_selection(event.position) {
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.end_pointer_selection() {
+            cx.notify();
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let primary_mod = if cfg!(target_os = "macos") {
+            event.keystroke.modifiers.platform
+        } else {
+            event.keystroke.modifiers.control
+        };
+
+        if primary_mod && !event.keystroke.modifiers.alt && key.eq_ignore_ascii_case("c") {
+            if let Some(selected) = self.selection.selected_text().map(str::to_string) {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        if primary_mod && !event.keystroke.modifiers.alt && key.eq_ignore_ascii_case("a") {
+            if self.selection.select_all_active() {
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+
+        if key.eq_ignore_ascii_case("escape") && self.selection.selected_text().is_some() {
+            let has_open_overlay = self.shell.upgrade().is_some_and(|shell_entity| {
+                let shell = shell_entity.read(cx);
+                shell.open_field_context_menu().is_some()
+                    || shell.open_cell_context_menu().is_some()
+                    || shell.overlays().top().is_some()
+            });
+            if !has_open_overlay {
+                self.selection.clear();
+                cx.stop_propagation();
+                cx.notify();
+            }
         }
     }
 }
@@ -84,12 +165,26 @@ impl Focusable for DetailInspectorView {
 impl Render for DetailInspectorView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(shell_entity) = self.shell.upgrade() else {
+            self.selection.sync_log_id(None);
             return Empty.into_any_element();
         };
         let shell = shell_entity.read(cx);
         let Some(session) = shell.active_session() else {
+            self.selection.sync_log_id(None);
             return Empty.into_any_element();
         };
+        let inspected_log_id = session
+            .view
+            .shared
+            .inspector
+            .selected_log
+            .as_ref()
+            .map(|e| e.id);
+        self.selection.sync_log_id(inspected_log_id);
+        if inspected_log_id.is_none() {
+            return Empty.into_any_element();
+        }
+
         let panel_width = (shell.last_viewport_width() * session.view.shared.inspector.width_ratio)
             .clamp(DETAIL_MIN_WIDTH, DETAIL_MAX_WIDTH);
         let theme = shell.theme();
@@ -99,8 +194,34 @@ impl Render for DetailInspectorView {
         let weak_beauty = cx.entity().downgrade();
         let weak_copy = cx.entity().downgrade();
         let weak_resize = cx.entity().downgrade();
+        let weak_sel = cx.entity().downgrade();
 
-        render_detail_interactive(
+        let active_item_id = self.selection.active_item_id().map(str::to_string);
+        let selected_range = active_item_id
+            .as_deref()
+            .and_then(|id| self.selection.selected_range(id));
+        let selectable = SelectableTextContext {
+            active_item_id,
+            selected_range,
+            layouts: self.selection.layouts(),
+            on_pointer_down: Rc::new(
+                move |item_id, text, position, click_count, shift_held, window, cx| {
+                    let _ = weak_sel.update(cx, |this, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.selection.begin_pointer_selection(
+                            item_id,
+                            text,
+                            position,
+                            click_count,
+                            shift_held,
+                        );
+                        cx.notify();
+                    });
+                },
+            ),
+        };
+
+        let Some(content) = render_detail_interactive(
             session,
             panel_width,
             theme,
@@ -110,13 +231,15 @@ impl Render for DetailInspectorView {
                         cx.emit(DetailInspectorEvent::Action(action));
                     });
                 })),
-                on_field_context_menu: Some(Rc::new(move |menu, _window, cx| {
-                    let _ = weak_ctx.update(cx, |_, cx| {
+                on_field_context_menu: Some(Rc::new(move |mut menu, _window, cx| {
+                    let _ = weak_ctx.update(cx, |this, cx| {
+                        menu.selected_text = this.selection.selected_text().map(str::to_string);
                         cx.emit(DetailInspectorEvent::OpenFieldContextMenu(menu));
                     });
                 })),
                 on_toggle_beauty: Some(Rc::new(move |beauty, _window, cx| {
-                    let _ = weak_beauty.update(cx, |_, cx| {
+                    let _ = weak_beauty.update(cx, |this, cx| {
+                        this.selection.clear_item("detail-inspector-raw-box");
                         cx.emit(DetailInspectorEvent::ToggleBeauty(beauty));
                     });
                 })),
@@ -130,9 +253,33 @@ impl Render for DetailInspectorView {
                         cx.emit(DetailInspectorEvent::BeginResize(px_x));
                     });
                 })),
+                selectable: Some(selectable),
             },
-        )
-        .unwrap_or_else(|| Empty.into_any_element())
+        ) else {
+            return Empty.into_any_element();
+        };
+
+        div()
+            .id("detail-inspector-view-root")
+            .h_full()
+            .flex_shrink_0()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    if this.selection.active_item_id().is_some() || this.selection.is_dragging() {
+                        this.selection.clear();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .child(content)
+            .into_any_element()
     }
 }
 
@@ -295,6 +442,7 @@ pub fn render_detail_interactive(
         .child(header_actions);
 
     // 1. Metadata Card
+    let selectable = callbacks.selectable.as_ref();
     let ts_key = event.semantic_key(StandardField::Timestamp);
     let lvl_key = event.semantic_key(StandardField::Level);
     let mut meta_body =
@@ -310,6 +458,7 @@ pub fn render_detail_interactive(
                 highlighted_terms,
                 theme,
                 callbacks.on_field_context_menu.clone(),
+                selectable,
             ));
     if let Some(lvl_val) = event.get_field_cow(lvl_key) {
         meta_body = meta_body.child(render_meta_field_interactive(
@@ -319,6 +468,7 @@ pub fn render_detail_interactive(
             highlighted_terms,
             theme,
             callbacks.on_field_context_menu.clone(),
+            selectable,
         ));
     }
     let meta_card = render_titled_card(theme, "Metadata", meta_body.into_any_element());
@@ -333,10 +483,13 @@ pub fn render_detail_interactive(
             &event.message,
             log_color,
             highlighted_terms,
-            3,
+            1,
+            240.0,
             Some(msg_key),
+            false,
             theme,
             callbacks.on_field_context_menu.clone(),
+            selectable,
         ),
     );
 
@@ -408,6 +561,7 @@ pub fn render_detail_interactive(
                 highlighted_terms,
                 theme,
                 callbacks.on_field_context_menu.clone(),
+                selectable,
             ));
         }
         scroll_content = scroll_content.child(render_titled_card(
@@ -486,9 +640,12 @@ pub fn render_detail_interactive(
             theme.text.primary,
             highlighted_terms,
             if is_beauty { 8 } else { 4 },
+            560.0,
             None,
+            true,
             theme,
             None,
+            selectable,
         ));
 
     scroll_content = scroll_content.child(render_titled_card(

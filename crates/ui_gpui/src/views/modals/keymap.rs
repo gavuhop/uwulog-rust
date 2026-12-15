@@ -5,14 +5,14 @@ use super::key_customizer::{
     KeyCustomizerState,
 };
 use crate::components::ui::{
-    AppButton, ButtonVariant, IconButton, ModalContainer, TextInput, TextInputEntity,
-    TextInputEvent, TextInputPaintHandler, TextInputState,
+    AppButton, ButtonVariant, IconButton, ListItem, ModalContainer, ScrollableList, TextInput,
+    TextInputEntity, TextInputEvent, TextInputPaintHandler, TextInputState,
 };
 use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
     div, px, AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    SharedString, Styled, Window,
 };
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -298,7 +298,7 @@ fn keycap_parts(ks: &Keystroke) -> Vec<&'static str> {
 fn render_keycaps(keystroke: Option<&Keystroke>, theme: &GpuiTheme) -> AnyElement {
     let Some(ks) = keystroke else {
         return div()
-            .text_ui_sm()
+            .text_ui()
             .text_color(theme.text.muted)
             .child("Unbound")
             .into_any_element();
@@ -315,7 +315,7 @@ fn render_keycaps(keystroke: Option<&Keystroke>, theme: &GpuiTheme) -> AnyElemen
                 .border_1()
                 .border_color(theme.borders.border_subtle)
                 .font_buffer()
-                .text_ui_sm()
+                .text_ui()
                 .ui_label_line_height()
                 .text_color(theme.text.primary)
                 .child(part),
@@ -486,7 +486,7 @@ pub fn render_keymap_modal_interactive(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .text_ui_sm()
+        .text_ui()
         .text_color(theme.text.muted)
         .child(div().w(px(240.0)).flex_shrink_0().child("Action"))
         .child(div().w(px(145.0)).flex_shrink_0().child("Keystrokes"))
@@ -498,14 +498,8 @@ pub fn render_keymap_modal_interactive(
         .map(|(_, vh)| (vh - 270.0).clamp(120.0, 360.0))
         .unwrap_or(360.0);
 
-    let hover_bg = theme.log.row_hover;
-    let mut table_body = div()
-        .id("keymap-modal-table-scroll")
-        .w_full()
-        .max_h(px(table_max_h))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col();
+    let mut table_body =
+        ScrollableList::new("keymap-modal-table-scroll", px(table_max_h)).gap(px(0.0));
 
     if rows.is_empty() {
         table_body = table_body.child(
@@ -532,13 +526,13 @@ pub fn render_keymap_modal_interactive(
                     .py(px(1.0))
                     .rounded(px(3.0))
                     .bg(theme.log.row_selected)
-                    .text_ui_sm()
+                    .text_ui()
                     .text_color(theme.text.accent)
                     .child("User")
                     .into_any_element()
             } else {
                 div()
-                    .text_ui_sm()
+                    .text_ui()
                     .text_color(theme.text.muted)
                     .child("Default")
                     .into_any_element()
@@ -604,17 +598,12 @@ pub fn render_keymap_modal_interactive(
                 actions_slot = actions_slot.child(remove_btn.render(theme));
             }
 
-            let mut row = div()
-                .id(SharedString::from(format!("keymap-modal-row-{idx}")))
-                .w_full()
-                .h(ui_rem(28.0))
-                .px(px(8.0))
-                .bg(zebra_bg)
+            let row_cells = div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
                 .child(
                     div()
                         .w(px(240.0))
@@ -653,8 +642,16 @@ pub fn render_keymap_modal_interactive(
                         .flex()
                         .items_center()
                         .child(source_badge),
-                )
-                .child(actions_slot);
+                );
+
+            let mut row = ListItem::new(format!("keymap-modal-row-{idx}"))
+                .height(ui_rem(28.0))
+                .px(px(8.0))
+                .gap(px(8.0))
+                .rounded(px(0.0))
+                .bg(zebra_bg)
+                .child(row_cells)
+                .end_slot(actions_slot);
 
             if let Some(ref edit_cb) = callbacks.on_edit_row {
                 let edit_cb = Rc::clone(edit_cb);
@@ -667,7 +664,7 @@ pub fn render_keymap_modal_interactive(
                 });
             }
 
-            table_body = table_body.child(row);
+            table_body = table_body.child(row.render(theme));
         }
     }
 
@@ -681,7 +678,7 @@ pub fn render_keymap_modal_interactive(
         .flex()
         .flex_col()
         .child(table_header)
-        .child(table_body);
+        .child(table_body.render());
 
     let body = div()
         .w_full()

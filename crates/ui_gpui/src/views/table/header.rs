@@ -3,30 +3,30 @@
 use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
     div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, Window,
+    SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use std::rc::Rc;
 use std::time::Instant;
-use uwu_core_schema::StandardField;
-use uwu_icons::{gpui_svg, IconName};
 use uwu_ui_core::animation::{Point2D, Rect2D};
 use uwu_ui_core::state::{ColumnItem, ColumnState};
 
 pub const TABLE_HEADER_HEIGHT: f32 = 28.0;
 
-const MIN_TIMESTAMP_WIDTH: f32 = 130.0;
-const MIN_LEVEL_WIDTH: f32 = 60.0;
-const MIN_MESSAGE_WIDTH: f32 = 100.0;
-const MIN_CUSTOM_WIDTH: f32 = 40.0;
+pub const MIN_COLUMN_WIDTH: f32 = 40.0;
 const MAX_COLUMN_WIDTH: f32 = 4096.0;
 
 /// Callback invoked when the user begins dragging a column header to reorder it.
-/// Arguments: `(column_name, column_width, pointer_x, window, app)`.
-pub type HeaderDragStartCallback = Rc<dyn Fn(String, f32, f32, &mut Window, &mut App) + 'static>;
+/// Arguments: `(column_name, column_width, pointer_x, pointer_y, window, app)`.
+pub type HeaderDragStartCallback =
+    Rc<dyn Fn(String, f32, f32, f32, &mut Window, &mut App) + 'static>;
 
 /// Callback invoked when the user begins dragging a column's right resize handle.
 /// Arguments: `(column_name, initial_width, pointer_x, window, app)`.
 pub type HeaderResizeStartCallback = Rc<dyn Fn(String, f32, f32, &mut Window, &mut App) + 'static>;
+
+/// Callback invoked when the pointer enters or leaves a column's right resize handle.
+/// Arguments: `(column_name, is_hovered, window, app)`.
+pub type HeaderResizeHoverCallback = Rc<dyn Fn(String, bool, &mut Window, &mut App) + 'static>;
 
 /// Active header column resize state tracked during pointer drag.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,21 +41,15 @@ pub struct ColumnResizeDrag {
 pub struct TableHeaderCallbacks {
     pub on_drag_start: Option<HeaderDragStartCallback>,
     pub on_resize_start: Option<HeaderResizeStartCallback>,
+    pub on_resize_hover: Option<HeaderResizeHoverCallback>,
 }
 
-/// Enforces minimum & finite column widths per [`StandardField`] role:
-/// `Timestamp >= 130.0`, `Level >= 60.0`, `Message >= 100.0`, custom `>= 40.0`.
-pub fn clamp_column_width(col_name: &str, requested_width: f32) -> f32 {
-    let min_w = match StandardField::from_alias(col_name) {
-        Some(StandardField::Timestamp) => MIN_TIMESTAMP_WIDTH,
-        Some(StandardField::Level) => MIN_LEVEL_WIDTH,
-        Some(StandardField::Message) => MIN_MESSAGE_WIDTH,
-        Some(StandardField::Id) | None => MIN_CUSTOM_WIDTH,
-    };
+/// Enforces uniform minimum (`40.0px`) and maximum (`4096.0px`) finite column widths.
+pub fn clamp_column_width(_col_name: &str, requested_width: f32) -> f32 {
     if requested_width.is_finite() {
-        requested_width.clamp(min_w, MAX_COLUMN_WIDTH)
+        requested_width.clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH)
     } else {
-        min_w
+        MIN_COLUMN_WIDTH
     }
 }
 
@@ -76,59 +70,21 @@ pub fn compute_column_spans(visible_cols: &[ColumnItem], h_scroll_offset: f32) -
     spans
 }
 
-/// Computes effective display columns for rendering:
-/// - Ensures `Timestamp` fits `sample_ts` (so ISO-8601 timestamps never clip) and `Level` fits standard badges.
-/// - Expands `Message` (or the last visible column) to fill any remaining `viewport_width` so no
-///   empty dead space appears on the right edge.
+/// Computes effective display columns for rendering, preserving each column's exact
+/// clamped pixel width without overriding user-resized widths or auto-expanding the last column.
 pub fn resolve_effective_columns(
     visible_cols: &[ColumnItem],
-    sample_ts: Option<&str>,
-    viewport_width: f32,
+    _sample_ts: Option<&str>,
+    _viewport_width: f32,
 ) -> Vec<ColumnItem> {
-    if visible_cols.is_empty() {
-        return Vec::new();
-    }
-
-    let ts_chars = sample_ts.map(|s| s.chars().count()).unwrap_or(19);
-    let ts_needed = (ts_chars as f32 * 8.6 + 24.0).clamp(180.0, 296.0);
-    let level_needed = 86.0_f32;
-
-    let mut effective: Vec<ColumnItem> = visible_cols
+    visible_cols
         .iter()
         .map(|col| {
             let mut c = col.clone();
-            let base_w = clamp_column_width(&c.name, c.width);
-            c.width = match StandardField::from_alias(&c.name) {
-                Some(StandardField::Timestamp) => base_w.max(ts_needed),
-                Some(StandardField::Level) => base_w.max(level_needed),
-                _ => base_w,
-            };
+            c.width = clamp_column_width(&c.name, c.width);
             c
         })
-        .collect();
-
-    if viewport_width.is_finite() && viewport_width > 0.0 {
-        let total_w: f32 = effective.iter().map(|c| c.width).sum();
-        // Reserve subtle breathing room for the overlay vertical scrollbar
-        let target_w = (viewport_width - 2.0).max(0.0);
-        if total_w < target_w {
-            let extra = target_w - total_w;
-            let expand_idx = effective
-                .iter()
-                .position(|c| {
-                    matches!(
-                        StandardField::from_alias(&c.name),
-                        Some(StandardField::Message)
-                    )
-                })
-                .unwrap_or(effective.len() - 1);
-            if let Some(target_col) = effective.get_mut(expand_idx) {
-                target_col.width = clamp_column_width(&target_col.name, target_col.width + extra);
-            }
-        }
-    }
-
-    effective
+        .collect()
 }
 
 /// Computes total content width of all visible columns.
@@ -198,6 +154,7 @@ pub fn render_table_header(
         columns,
         h_scroll_offset,
         None,
+        None,
         theme,
         TableHeaderCallbacks::default(),
     )
@@ -210,6 +167,7 @@ pub fn render_table_header_interactive(
     columns: &ColumnState,
     h_scroll_offset: f32,
     drag_pointer_x: Option<f32>,
+    active_resize_col: Option<&str>,
     theme: &GpuiTheme,
     callbacks: TableHeaderCallbacks,
 ) -> AnyElement {
@@ -219,6 +177,7 @@ pub fn render_table_header_interactive(
         0.0
     };
     let dragged_name = columns.header_drag.as_ref().map(|d| d.name.as_str());
+    let is_any_dragging = dragged_name.is_some();
     let dragged_idx = dragged_name.and_then(|d| visible_cols.iter().position(|c| c.name == d));
     let spans = compute_column_spans(visible_cols, scroll_x);
     let drop_target_idx = dragged_name
@@ -249,19 +208,70 @@ pub fn render_table_header_interactive(
             _ => None,
         };
 
-        let bg = if is_dragged {
-            theme.surfaces.surface1
-        } else if is_drop_target {
-            theme.surfaces.surface0
-        } else {
-            theme.surfaces.mantle
-        };
         let hover_bg = theme.log.row_hover;
         let text_color = if is_dragged || is_drop_target {
             theme.text.primary
         } else {
             theme.text.muted
         };
+        let pill_bg = if is_dragged {
+            theme.text.accent.opacity(0.24)
+        } else if is_drop_target {
+            theme.surfaces.surface1
+        } else if is_any_dragging {
+            theme.surfaces.surface0.opacity(0.65)
+        } else {
+            gpui::transparent_black()
+        };
+
+        let mut inner_pill = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .overflow_hidden();
+
+        if is_any_dragging {
+            inner_pill = inner_pill
+                .mx(px(2.0))
+                .my(px(2.0))
+                .px(px(6.0))
+                .rounded(px(3.0))
+                .bg(pill_bg);
+        } else {
+            inner_pill = inner_pill.px(px(8.0));
+        }
+
+        inner_pill = inner_pill.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_ui()
+                .ui_label_line_height()
+                .text_color(text_color)
+                .child(col.name.to_uppercase()),
+        );
+
+        // Insertion edge indicator bar when this column is the active drop target
+        if let Some(on_right) = drop_on_right {
+            let mut edge = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(px(3.0))
+                .bg(theme.text.primary);
+            edge = if on_right {
+                edge.right_0()
+            } else {
+                edge.left_0()
+            };
+            inner_pill = inner_pill.child(edge);
+        }
 
         let mut cell = div()
             .id(SharedString::from(format!("table-hdr-col-{col_idx}")))
@@ -272,63 +282,66 @@ pub fn render_table_header_interactive(
             .max_w(px(w))
             .h(ui_rem(TABLE_HEADER_HEIGHT))
             .flex_shrink_0()
-            .bg(bg)
+            .bg(theme.surfaces.mantle)
             .border_r_1()
-            .border_color(theme.borders.border_subtle)
+            .border_color(theme.borders.border)
             .flex()
             .items_center()
-            .pl(px(8.0))
-            .pr(px(8.0))
-            .overflow_hidden()
-            .cursor_grab()
-            .hover(move |s| s.bg(hover_bg))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_ui_sm()
-                    .ui_label_line_height()
-                    .text_color(text_color)
-                    .child(col.name.to_uppercase()),
-            );
+            .overflow_hidden();
+
+        cell = if is_any_dragging {
+            cell.cursor_grabbing()
+        } else {
+            cell.cursor_grab().hover(move |s| s.bg(hover_bg))
+        };
+        cell = cell.child(inner_pill);
 
         if let Some(ref on_drag_start) = callbacks.on_drag_start {
             let cb = Rc::clone(on_drag_start);
             let name = col.name.clone();
             cell = cell.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 cx.stop_propagation();
-                cb(name.clone(), w, f32::from(event.position.x), window, cx);
+                cb(
+                    name.clone(),
+                    w,
+                    f32::from(event.position.x),
+                    f32::from(event.position.y),
+                    window,
+                    cx,
+                );
             });
         }
 
-        // Insertion edge indicator bar when this column is the active drop target
-        if let Some(on_right) = drop_on_right {
-            let mut edge = div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .w(px(3.0))
-                .bg(theme.text.accent);
-            edge = if on_right {
-                edge.right_0()
-            } else {
-                edge.left_0()
-            };
-            cell = cell.child(edge);
-        }
-
-        // Right-edge 6px interactive resize handle
+        // Right-edge 7px interactive resize handle with active/hover 2px accent indicator
+        let is_resize_active = active_resize_col == Some(col.name.as_str());
         let mut resize_handle = div()
             .id(SharedString::from(format!("table-hdr-resize-{col_idx}")))
             .absolute()
             .top_0()
             .bottom_0()
             .right_0()
-            .w(px(6.0))
+            .w(px(7.0))
             .cursor_col_resize();
+
+        if is_resize_active {
+            resize_handle = resize_handle.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(2.0))
+                    .bg(theme.text.accent),
+            );
+        }
+
+        if let Some(ref on_resize_hover) = callbacks.on_resize_hover {
+            let cb = Rc::clone(on_resize_hover);
+            let name = col.name.clone();
+            resize_handle = resize_handle.on_hover(move |hovered, window, cx| {
+                cb(name.clone(), *hovered, window, cx);
+            });
+        }
 
         if let Some(ref on_resize_start) = callbacks.on_resize_start {
             let cb = Rc::clone(on_resize_start);
@@ -357,47 +370,147 @@ pub fn render_table_header_interactive(
         .into_any_element()
 }
 
-/// Renders the floating column drag ghost chip tracking `pointer_x`.
+/// Renders full-height interactive vertical column divider & resize bars aligned with
+/// `visible_cols` and `h_scroll_offset`. Uses the exact same flex-row column layout and
+/// `border_r_1()` geometry as [`render_table_header_interactive`] so vertical dividers stay
+/// pixel-aligned with header borders across all DPI scale factors and fractional widths.
+pub fn render_column_dividers(
+    visible_cols: &[ColumnItem],
+    h_scroll_offset: f32,
+    active_resize_col: Option<&str>,
+    theme: &GpuiTheme,
+    on_resize_start: Option<HeaderResizeStartCallback>,
+    on_resize_hover: Option<HeaderResizeHoverCallback>,
+) -> AnyElement {
+    let scroll_x = if h_scroll_offset.is_finite() {
+        h_scroll_offset.max(0.0)
+    } else {
+        0.0
+    };
+    let total_w = total_visible_columns_width(visible_cols);
+
+    let mut row = div()
+        .relative()
+        .left(px(-scroll_x))
+        .w(px(total_w))
+        .min_w_full()
+        .h_full()
+        .flex()
+        .items_stretch();
+
+    for (col_idx, col) in visible_cols.iter().enumerate() {
+        let w = clamp_column_width(&col.name, col.width);
+        let is_active = active_resize_col == Some(col.name.as_str());
+
+        let mut col_wrap = div()
+            .relative()
+            .w(px(w))
+            .min_w(px(w))
+            .max_w(px(w))
+            .h_full()
+            .flex_shrink_0()
+            .border_r_1()
+            .border_color(theme.borders.border);
+
+        if is_active {
+            col_wrap = col_wrap.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(2.0))
+                    .bg(theme.text.accent),
+            );
+        }
+
+        let mut strip = div()
+            .id(SharedString::from(format!("table-col-divider-{col_idx}")))
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(-3.0))
+            .w(px(7.0))
+            .cursor_col_resize();
+
+        if let Some(ref hover_cb) = on_resize_hover {
+            let cb = Rc::clone(hover_cb);
+            let name = col.name.clone();
+            strip = strip.on_hover(move |hovered, window, cx| {
+                cb(name.clone(), *hovered, window, cx);
+            });
+        }
+
+        if let Some(ref start_cb) = on_resize_start {
+            let cb = Rc::clone(start_cb);
+            let name = col.name.clone();
+            strip = strip.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                cx.stop_propagation();
+                cb(name.clone(), w, f32::from(event.position.x), window, cx);
+            });
+        }
+
+        col_wrap = col_wrap.child(strip);
+        row = row.child(col_wrap);
+    }
+
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .overflow_hidden()
+        .child(row)
+        .into_any_element()
+}
+
+/// Renders the floating column drag ghost pill tracking `(pointer_x, pointer_y)`.
 pub fn render_drag_ghost(
     col_name: &str,
     width: f32,
     pointer_x: f32,
+    pointer_y: Option<f32>,
     theme: &GpuiTheme,
 ) -> AnyElement {
     let ghost_w = if width.is_finite() {
-        width.max(30.0)
+        width.clamp(110.0, 220.0)
     } else {
-        80.0
+        140.0
     };
+    let ghost_h = 26.0;
     let px_x = if pointer_x.is_finite() {
         pointer_x
     } else {
         0.0
     };
     let left = (px_x - ghost_w * 0.5).max(0.0);
+    let top = pointer_y
+        .filter(|y| y.is_finite())
+        .map(|y| (y - crate::views::TITLEBAR_HEIGHT - ghost_h * 0.5).max(0.0))
+        .unwrap_or(1.0);
 
     div()
         .id("table-header-drag-ghost")
         .absolute()
-        .top_0()
+        .top(px(top))
         .left(px(left))
         .w(px(ghost_w))
-        .h(ui_rem(TABLE_HEADER_HEIGHT))
-        .rounded(px(4.0))
-        .bg(theme.surfaces.surface0.opacity(0.95))
+        .h(ui_rem(ghost_h))
+        .rounded(px(5.0))
+        .bg(theme.surfaces.surface1.opacity(0.95))
         .border_1()
-        .border_color(theme.text.accent)
-        .px(px(6.0))
+        .border_color(theme.borders.border)
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0.0, 0.0, 0.0, 0.18),
+            offset: gpui::point(px(0.0), px(3.0)),
+            blur_radius: px(8.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+        .px(px(8.0))
         .flex()
         .items_center()
-        .gap(px(4.0))
         .overflow_hidden()
-        .child(
-            gpui_svg(IconName::GripVertical)
-                .size(px(10.0))
-                .flex_shrink_0()
-                .text_color(theme.text.accent),
-        )
         .child(
             div()
                 .flex_1()
@@ -405,7 +518,8 @@ pub fn render_drag_ghost(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_ui_sm()
+                .text_ui()
+                .ui_label_line_height()
                 .text_color(theme.text.primary)
                 .child(col_name.to_uppercase()),
         )
@@ -417,13 +531,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn column_width_clamping_respects_standard_aliases_and_non_finite_values() {
-        assert_eq!(clamp_column_width("ts", 10.0), 130.0);
+    fn column_width_clamping_enforces_uniform_minimum_and_handles_non_finite_values() {
+        assert_eq!(clamp_column_width("ts", 10.0), 40.0);
         assert_eq!(clamp_column_width("timestamp", 200.0), 200.0);
-        assert_eq!(clamp_column_width("lvl", 20.0), 60.0);
-        assert_eq!(clamp_column_width("msg", 50.0), 100.0);
+        assert_eq!(clamp_column_width("lvl", 20.0), 40.0);
+        assert_eq!(clamp_column_width("msg", 35.0), 40.0);
+        assert_eq!(clamp_column_width("msg", 50.0), 50.0);
         assert_eq!(clamp_column_width("service", 15.0), 40.0);
         assert_eq!(clamp_column_width("service", f32::NAN), 40.0);
+        assert_eq!(clamp_column_width("service", 9000.0), MAX_COLUMN_WIDTH);
+    }
+
+    #[test]
+    fn resolve_effective_columns_preserves_exact_user_widths_without_auto_expanding() {
+        let cols = vec![
+            ColumnItem {
+                name: "timestamp".to_string(),
+                visible: true,
+                width: 85.0,
+            },
+            ColumnItem {
+                name: "level".to_string(),
+                visible: true,
+                width: 48.0,
+            },
+            ColumnItem {
+                name: "message".to_string(),
+                visible: true,
+                width: 240.0,
+            },
+        ];
+
+        let effective = resolve_effective_columns(&cols, Some("2026-12-13T05:47:34+07:00"), 1920.0);
+        assert_eq!(effective.len(), 3);
+        assert_eq!(effective[0].width, 85.0);
+        assert_eq!(effective[1].width, 48.0);
+        assert_eq!(effective[2].width, 240.0);
     }
 
     #[test]

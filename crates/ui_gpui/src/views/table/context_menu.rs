@@ -1,17 +1,14 @@
 //! Pure GPUI Table Cell right-click Context Menu (Stage 3).
 
-use crate::components::ui::PopoverContainer;
-use crate::theme::{ui_rem, GpuiTheme};
-use gpui::{
-    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, Window,
-};
+use crate::components::ui::{ListItem, PopoverContainer};
+use crate::theme::GpuiTheme;
+use gpui::{div, AnyElement, App, IntoElement, ParentElement, Styled, Window};
 use std::rc::Rc;
 use uwu_ui_core::actions::AppAction;
 use uwu_ui_core::state::{ActiveTab, SearchState};
 
 const MENU_WIDTH: f32 = 232.0;
-const MENU_ITEM_HEIGHT: f32 = 26.0;
+const MENU_ITEM_HEIGHT: f32 = 28.0;
 const MENU_LABEL_MAX_CHARS: usize = 25;
 
 /// Callback invoked when the user clicks a cell context menu action.
@@ -175,40 +172,31 @@ pub fn render_cell_context_menu_interactive(
         popover = popover.on_dismiss(move |window, cx| dismiss_cb(window, cx));
     }
 
-    let mut list = div().flex().flex_col().gap(px(2.0)).w_full();
+    let mut list = div().flex().flex_col().w_full();
     for (idx, item) in items.iter().enumerate() {
         let fg = if item.is_danger {
             theme.status.error
         } else {
             theme.text.primary
         };
-        let hover_bg = theme.surfaces.surface0;
-        let mut row = div()
-            .id(SharedString::from(format!("cell-ctx-item-{idx}")))
-            .w_full()
-            .h(px(MENU_ITEM_HEIGHT))
-            .px(px(8.0))
-            .rounded(px(4.0))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .text_size(ui_rem(12.0))
-            .text_color(fg)
-            .hover(move |s| s.bg(hover_bg))
-            .child(item.label.clone());
+        let mut row = ListItem::new(format!("cell-ctx-item-{idx}")).child(
+            div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(fg)
+                .child(item.label.clone()),
+        );
 
         if let Some(ref cb) = on_select {
             let cb = Rc::clone(cb);
             let action = item.action.clone();
-            row = row.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            row = row.on_mouse_down(move |_, window, cx| {
                 cx.stop_propagation();
                 cb(action.clone(), window, cx);
             });
         }
-        list = list.child(row);
+        list = list.child(row.render(theme));
     }
 
     popover.render(theme, list.into_any_element())

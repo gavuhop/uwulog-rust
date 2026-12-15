@@ -88,3 +88,20 @@ References: [devcontainer_picker.rs](../../../crates/ui_gui/src/views/remote_ser
   - `stroke(Stroke::new(1.0, theme.status.error))`
   - `corner_radius(CornerRadius::same(6))`, `inner_margin(Margin::symmetric(10, 8))`
 - **Content Layout**: `ui.horizontal`: `14x14` `IconName::AlertTriangle` (`theme.status.error`) + `4px` gap + wrapped `egui::Label` (`RichText::new(err_msg).size(11.5).color(theme.status.error)`).
+
+---
+
+## 7. Zed-Style Ghost List & Pointer-Following Active Highlight (UI Design Standard)
+
+To keep menus, popovers, and pickers visually unified with Zed (high-density desktop productivity UI, low chrome, clear focus) without drifting from `uwulog`'s log-viewer goals:
+
+- **Pattern Name**: **Ghost List Item with Unified Pointer-Following Highlight** *(Zed `ListItem` / `ContextMenu` / `Picker` style — part of Minimalist / Low-Chrome Desktop Utility Design)*.
+- **Surface & Hover Tokens**:
+  - **Rest state**: Transparent (`gpui::transparent_black()`), no permanent heavy filled box or border on individual menu/picker rows or footer action rows.
+  - **Active / Hover state**: Single unified highlight pill using `theme.surfaces.surface1` (`rounded(px(4.0))`). Never mix a stuck `surface0` selection background with a separate faint `log.row_hover` hover background.
+- **Single Active Focus Sync (Pointer + Keyboard)**:
+  - Interactive pickers (`ProjectPicker`, `MainMenu`, `SourceSwitcher`, `Autocomplete`, `RemoteServers`) MUST synchronize pointer hover with keyboard `selected_index` via `.on_hover(...)`: moving the mouse moves the active `selected_index` pill smoothly under the pointer, and pressing Up/Down arrows moves the exact same pill. At most **one** active highlight pill appears at any time.
+- **Scrollable List Discipline**:
+  - Never combine `.overflow_y_scroll()` directly with `.flex().flex_col()` on a `max_h(...)` container without an inner flex column wrapper — always place `.overflow_y_scroll()` on an outer block viewport wrapping an inner `div().w_full().flex().flex_col()` (plus `.flex_shrink_0()` on rows) so Taffy never squishes or overlaps rows.
+- **Shared Primitives (Mandatory)**: Always build menu, picker, context-menu, and modal list rows with `ListItem`, `ListSubHeader`, `ListSeparator`, and `ScrollableList` from [list_item.rs](../../../crates/ui_gpui/src/components/ui/list_item.rs) instead of hand-rolling raw `div().hover(...)` rows. Override per-view specifics via builder methods (`.bg(...)`, `.hover_bg(...)`, `.border_color(...)`, `.rounded(...)`, `.height(...)`/`.min_height(...)`, `.start_slot(...)`, `.end_slot(...)`, `.end_hover_slot(...)`, `.tooltip_with_meta(...)`).
+- **References**: [list_item.rs](../../../crates/ui_gpui/src/components/ui/list_item.rs), [menu_popup.rs](../../../crates/ui_gpui/src/components/menu_popup.rs), [project_picker.rs](../../../crates/ui_gpui/src/views/modals/project_picker.rs).

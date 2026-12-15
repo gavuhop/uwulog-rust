@@ -253,23 +253,36 @@ fn stage7_holdout_h7_2_startup_cli_restore_and_clean_shutdown(cx: &mut TestAppCo
         );
     });
 
-    // 2. Startup restoration from persisted WorkspaceStore (open_workspace_ids + active_workspace_id + theme)
+    // 2. Startup restoration from persisted WorkspaceStore & AppSettings (open_workspace_ids + active_workspace_id + theme + zoom)
     let ws1 = make_local_workspace("restored-one", "/tmp", "echo one");
     let ws2 = make_local_workspace("restored-two", "/var/tmp", "echo two");
     let mut persisted_store = WorkspaceStore::default();
-    persisted_store.active_theme = Some("tokyo-night".to_string());
     persisted_store.add_or_update(ws1.clone());
     persisted_store.add_or_update(ws2.clone());
     persisted_store.open_workspace_ids = vec![ws1.id, ws2.id];
     persisted_store.active_workspace_id = Some(ws2.id);
 
+    let mut persisted_settings = uwu_core_workspace::AppSettings::default();
+    persisted_settings.set_theme("tokyo-night");
+    persisted_settings.set_zoom_factor(1.3);
+
     let empty_cli = CliArgs::try_parse_from(["uwu-gui"]).expect("empty CLI args");
     let (view_restored, cx_restored) = cx.add_window_view(|window, cx| {
-        GpuiShellRoot::new_with_startup(empty_cli, persisted_store, window, cx)
+        GpuiShellRoot::new_with_startup_and_settings(
+            empty_cli,
+            persisted_store,
+            persisted_settings,
+            window,
+            cx,
+        )
     });
 
     view_restored.read_with(cx_restored, |root, _| {
         assert_eq!(root.theme().id, "tokyo-night");
+        assert!(
+            (root.zoom_factor() - 1.3).abs() < 0.001,
+            "Startup must restore persisted ui_zoom_factor"
+        );
         assert_eq!(
             root.sessions().len(),
             2,

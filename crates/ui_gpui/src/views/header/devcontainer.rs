@@ -1,13 +1,15 @@
 //! Pure GPUI DevContainer & Source Switcher header popup (Stage 4).
 
 use crate::components::ui::{
-    track_element_bounds, AppButton, ButtonVariant, IconButton, PopoverContainer,
+    track_element_bounds, AppButton, ButtonVariant, IconButton, ListItem, PopoverContainer,
+    ScrollableList,
 };
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
+use crate::views::header::HeaderDragTracker;
 use crate::views::TITLEBAR_HEIGHT;
 use gpui::{
     div, px, AnyElement, App, Bounds, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
+    Pixels, SharedString, Styled, Window,
 };
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -21,9 +23,9 @@ use uwu_ui_core::actions::AppAction;
 use uwu_ui_core::overlay::{OverlayLayer, OverlayStack};
 use uwu_ui_core::session::GuiSession;
 
-const SWITCHER_MIN_WIDTH: f32 = 260.0;
-const SWITCHER_MAX_WIDTH: f32 = 380.0;
-const SWITCHER_MIN_HEIGHT: f32 = 72.0;
+const SWITCHER_MIN_WIDTH: f32 = 220.0;
+const SWITCHER_MAX_WIDTH: f32 = 280.0;
+const SWITCHER_MIN_HEIGHT: f32 = 44.0;
 const SWITCHER_MAX_HEIGHT: f32 = 420.0;
 const SWITCHER_ROW_HEIGHT: f32 = 28.0;
 
@@ -127,7 +129,7 @@ pub fn compute_switcher_popup_dimensions(item_count: usize) -> (f32, f32) {
     let width =
         (SWITCHER_MIN_WIDTH + (count - 1.0) * 2.0).clamp(SWITCHER_MIN_WIDTH, SWITCHER_MAX_WIDTH);
     let height =
-        (count * SWITCHER_ROW_HEIGHT + 44.0).clamp(SWITCHER_MIN_HEIGHT, SWITCHER_MAX_HEIGHT);
+        (count * SWITCHER_ROW_HEIGHT + 16.0).clamp(SWITCHER_MIN_HEIGHT, SWITCHER_MAX_HEIGHT);
     (width, height)
 }
 
@@ -154,7 +156,7 @@ pub fn render_docker_source_switcher_pill_interactive(
     theme: &GpuiTheme,
     on_action: Option<SwitcherActionCallback>,
 ) -> Option<AnyElement> {
-    render_docker_source_switcher_pill_with_bounds(session, is_open, theme, on_action, None)
+    render_docker_source_switcher_pill_with_bounds(session, is_open, theme, on_action, None, None)
 }
 
 /// Renders the interactive Docker Source Switcher pill button with optional bounds tracking.
@@ -164,6 +166,7 @@ pub(crate) fn render_docker_source_switcher_pill_with_bounds(
     theme: &GpuiTheme,
     on_action: Option<SwitcherActionCallback>,
     bounds_cell: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+    drag_tracker: Option<HeaderDragTracker>,
 ) -> Option<AnyElement> {
     let WorkspaceLocation::Remote(RemoteConnectionOptions::Docker(ref docker_opts)) =
         session.session.location
@@ -199,13 +202,14 @@ pub(crate) fn render_docker_source_switcher_pill_with_bounds(
         });
     }
 
+    let mut wrap = div().max_w(px(110.0)).overflow_hidden().whitespace_nowrap();
+    if let Some(tracker) = drag_tracker {
+        wrap = wrap.on_mouse_down(MouseButton::Left, move |_, _, _| {
+            tracker.mark_control_press();
+        });
+    }
     Some(track_element_bounds(
-        div()
-            .max_w(px(110.0))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .child(btn.render(theme))
-            .into_any_element(),
+        wrap.child(btn.render(theme)).into_any_element(),
         bounds_cell,
     ))
 }
@@ -267,7 +271,7 @@ pub fn render_source_switcher_empty_popup(
                 )
                 .child(
                     div()
-                        .text_size(ui_rem(12.0))
+                        .text_ui()
                         .text_color(theme.text.accent)
                         .child("Containers"),
                 ),
@@ -371,34 +375,7 @@ pub(crate) fn render_source_switcher_popup_with_bounds(
     let total_items = deduped_active.len() + candidates.len();
     let (popup_width, popup_max_height) = compute_switcher_popup_dimensions(total_items);
 
-    let mut body = div().w_full().flex().flex_col().gap(px(6.0));
-
-    body = body.child(
-        div()
-            .w_full()
-            .px(px(4.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .child(
-                        gpui_svg(IconName::Docker)
-                            .size(px(13.0))
-                            .text_color(theme.text.accent)
-                            .flex_shrink_0(),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_rem(12.0))
-                            .text_color(theme.text.accent)
-                            .child("Containers"),
-                    ),
-            ),
-    );
+    let mut body = div().w_full().flex().flex_col().gap(px(2.0));
 
     if let Some(ref err_msg) = scan_state.error {
         body = body.child(
@@ -426,46 +403,86 @@ pub(crate) fn render_source_switcher_popup_with_bounds(
                 .child("Scanning containers..."),
         );
     } else {
-        let mut list = div()
-            .id("source-switcher-containers-scroll")
-            .w_full()
-            .max_h(px((popup_max_height - 48.0).max(80.0)))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(2.0));
+        let mut list = ScrollableList::new(
+            "source-switcher-containers-scroll",
+            px((popup_max_height - 12.0).max(60.0)),
+        );
 
-        if !deduped_active.is_empty() {
-            list = list.child(
-                div()
-                    .px(px(4.0))
-                    .text_size(ui_rem(12.0))
-                    .text_color(theme.text.muted)
-                    .child("This Window"),
-            );
-            for c in &deduped_active {
-                let hover_bg = theme.log.row_hover;
-                let mut close_btn = IconButton::new(
-                    format!("switcher-close-session-{}", c.session_index),
-                    IconName::Close,
-                )
-                .size(20.0)
-                .variant(ButtonVariant::Ghost);
-                if let Some(ref cb) = on_action {
-                    let cb = Rc::clone(cb);
-                    let idx = c.session_index;
-                    close_btn = close_btn.on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        cb(AppAction::CloseSession(idx), window, cx);
-                    });
-                }
+        for c in &deduped_active {
+            let mut close_btn = IconButton::new(
+                format!("switcher-close-session-{}", c.session_index),
+                IconName::Close,
+            )
+            .size(20.0)
+            .variant(ButtonVariant::Ghost);
+            if let Some(ref cb) = on_action {
+                let cb = Rc::clone(cb);
+                let idx = c.session_index;
+                close_btn = close_btn.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb(AppAction::CloseSession(idx), window, cx);
+                });
+            }
 
-                let mut left = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
+            let mut left = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .font_buffer()
+                        .text_ui()
+                        .text_color(theme.text.primary)
+                        .child(c.short_label.clone()),
+                );
+            if c.is_active {
+                left = left.child(
+                    gpui_svg(IconName::Check)
+                        .size(px(12.0))
+                        .text_color(theme.text.accent)
+                        .flex_shrink_0(),
+                );
+            }
+
+            let close_wrap = div()
+                .id(SharedString::from(format!(
+                    "switcher-close-wrap-{}",
+                    c.session_index
+                )))
+                .flex_shrink_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(close_btn.render(theme));
+
+            let mut row = ListItem::new(format!("switcher-active-{}", c.session_index))
+                .px(px(8.0))
+                .gap(px(4.0))
+                .child(left)
+                .end_hover_slot(close_wrap);
+
+            if let Some(ref cb) = on_action {
+                let cb = Rc::clone(cb);
+                let idx = c.session_index;
+                row = row.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb(AppAction::SwitchSession(idx), window, cx);
+                    cb(AppAction::CloseSourceSwitcher, window, cx);
+                });
+            }
+            list = list.child(row.render(theme));
+        }
+
+        if let Some(opts) = docker_opts {
+            for (idx, c) in candidates.iter().enumerate() {
+                let mut row = ListItem::new(format!("switcher-candidate-{idx}"))
+                    .px(px(8.0))
                     .child(
                         div()
                             .flex_1()
@@ -473,131 +490,25 @@ pub(crate) fn render_source_switcher_popup_with_bounds(
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(ui_rem(12.0))
-                            .text_color(if c.is_active {
-                                theme.text.accent
-                            } else {
-                                theme.text.primary
-                            })
-                            .child(c.short_label.clone()),
+                            .font_buffer()
+                            .text_ui()
+                            .text_color(theme.text.primary)
+                            .child(c.short_label().to_string()),
                     );
-                if c.is_active {
-                    left = left.child(
-                        gpui_svg(IconName::Check)
-                            .size(px(12.0))
-                            .text_color(theme.text.accent)
-                            .flex_shrink_0(),
-                    );
-                }
-
-                let close_wrap = div()
-                    .id(SharedString::from(format!(
-                        "switcher-close-wrap-{}",
-                        c.session_index
-                    )))
-                    .flex_shrink_0()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(close_btn.render(theme));
-
-                let mut row = div()
-                    .id(SharedString::from(format!(
-                        "switcher-active-{}",
-                        c.session_index
-                    )))
-                    .w_full()
-                    .h(px(SWITCHER_ROW_HEIGHT))
-                    .px(px(6.0))
-                    .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(4.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .child(left)
-                    .child(close_wrap);
 
                 if let Some(ref cb) = on_action {
                     let cb = Rc::clone(cb);
-                    let idx = c.session_index;
+                    let ws = build_container_log_workspace(&session.session.name, opts, c);
                     row = row.on_click(move |_, window, cx| {
                         cx.stop_propagation();
-                        cb(AppAction::SwitchSession(idx), window, cx);
-                        cb(AppAction::CloseSourceSwitcher, window, cx);
+                        cb(
+                            AppAction::OpenContainerLogSession(Box::new(ws.clone())),
+                            window,
+                            cx,
+                        );
                     });
                 }
-                list = list.child(row);
-            }
-        }
-
-        if let Some(opts) = docker_opts {
-            if !candidates.is_empty() {
-                if !deduped_active.is_empty() {
-                    list = list.child(
-                        div()
-                            .w_full()
-                            .h(px(1.0))
-                            .my(px(2.0))
-                            .bg(theme.borders.border_subtle),
-                    );
-                }
-                list = list.child(
-                    div()
-                        .px(px(4.0))
-                        .text_size(ui_rem(12.0))
-                        .text_color(theme.text.muted)
-                        .child("Available Containers"),
-                );
-
-                for (idx, c) in candidates.iter().enumerate() {
-                    let hover_bg = theme.log.row_hover;
-                    let mut row = div()
-                        .id(SharedString::from(format!("switcher-candidate-{idx}")))
-                        .w_full()
-                        .h(px(SWITCHER_ROW_HEIGHT))
-                        .px(px(6.0))
-                        .rounded(px(4.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(ui_rem(12.0))
-                                .text_color(theme.text.primary)
-                                .child(c.short_label().to_string()),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(ui_rem(12.0))
-                                .text_color(theme.text.muted)
-                                .child(c.status.clone()),
-                        );
-
-                    if let Some(ref cb) = on_action {
-                        let cb = Rc::clone(cb);
-                        let ws = build_container_log_workspace(&session.session.name, opts, c);
-                        row = row.on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            cb(
-                                AppAction::OpenContainerLogSession(Box::new(ws.clone())),
-                                window,
-                                cx,
-                            );
-                        });
-                    }
-                    list = list.child(row);
-                }
+                list = list.child(row.render(theme));
             }
         }
 
@@ -608,22 +519,11 @@ pub(crate) fn render_source_switcher_popup_with_bounds(
                     .py(px(6.0))
                     .text_size(ui_rem(12.0))
                     .text_color(theme.text.muted)
-                    .child("No other project containers found"),
+                    .child("No containers found"),
             );
         }
 
-        if scan_state.in_flight {
-            list = list.child(
-                div()
-                    .px(px(6.0))
-                    .py(px(3.0))
-                    .text_size(ui_rem(12.0))
-                    .text_color(theme.text.muted)
-                    .child("Scanning running containers..."),
-            );
-        }
-
-        body = body.child(list);
+        body = body.child(list.render());
     }
 
     let mut popover =

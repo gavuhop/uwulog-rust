@@ -1,5 +1,6 @@
 //! Pure GPUI Card container primitive.
 
+use crate::components::ui::{Label, LabelColor, LineHeightStyle};
 use crate::theme::{theme_from_cx, ui_rem, GpuiTheme};
 use gpui::{div, AnyElement, App, IntoElement, ParentElement, RenderOnce, Styled, Window};
 
@@ -9,6 +10,7 @@ pub struct Card {
     title: Option<String>,
     child: AnyElement,
     theme: Option<GpuiTheme>,
+    flex_fill: bool,
 }
 
 impl Card {
@@ -18,12 +20,20 @@ impl Card {
             title: None,
             child: child.into_any_element(),
             theme: None,
+            flex_fill: false,
         }
     }
 
     /// Sets an optional card title rendered above `child`.
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    /// Allows the card and its inner container to shrink within a height-constrained flex parent
+    /// (e.g. a modal body containing a scrollable list).
+    pub fn flex_fill(mut self) -> Self {
+        self.flex_fill = true;
         self
     }
 
@@ -35,6 +45,43 @@ impl Card {
 
     /// Renders this card with an explicit [`GpuiTheme`].
     pub fn render_with_theme(self, theme: &GpuiTheme) -> AnyElement {
+        if self.flex_fill {
+            let content = if let Some(title) = self.title {
+                div()
+                    .flex_shrink(1.0)
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(ui_rem(4.0))
+                    .child(
+                        div().flex_shrink_0().child(
+                            Label::new(title)
+                                .color(LabelColor::Accent)
+                                .line_height_style(LineHeightStyle::UiLabel),
+                        ),
+                    )
+                    .child(self.child)
+                    .into_any_element()
+            } else {
+                self.child
+            };
+
+            return div()
+                .w_full()
+                .flex_shrink(1.0)
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .bg(theme.surfaces.base)
+                .border_1()
+                .border_color(theme.borders.border_subtle)
+                .rounded(ui_rem(6.0))
+                .p(ui_rem(10.0))
+                .text_color(theme.text.primary)
+                .child(content)
+                .into_any_element();
+        }
+
         if let Some(title) = self.title {
             render_titled_card(theme, title, self.child)
         } else {
@@ -80,10 +127,9 @@ pub fn render_titled_card(
         .flex_col()
         .gap(ui_rem(4.0))
         .child(
-            div()
-                .text_size(ui_rem(12.0))
-                .text_color(theme.text.accent)
-                .child(title.into()),
+            Label::new(title.into())
+                .color(LabelColor::Accent)
+                .line_height_style(LineHeightStyle::UiLabel),
         )
         .child(child)
         .into_any_element();

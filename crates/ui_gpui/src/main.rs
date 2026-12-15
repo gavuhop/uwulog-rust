@@ -1,34 +1,15 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use clap::Parser;
-use gpui::{
-    px, size, AppContext, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowOptions,
-};
+use gpui::{px, size, AppContext, Bounds, Pixels, WindowOptions};
 use std::time::Duration;
-use uwu_core_workspace::WorkspaceStore;
+use uwu_core_workspace::{AppSettings, WorkspaceStore};
 use uwu_icons::UwuIconAssets;
 use uwu_ui_core::cli::CliArgs;
 use uwu_ui_gpui::GpuiShellRoot;
 
 fn build_main_window_options(bounds: Bounds<Pixels>) -> WindowOptions {
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        // Coordinate client-side decorations across Linux/Windows/macOS:
-        // - Linux (X11/Wayland): request WindowDecorations::Client so no duplicate server titlebar renders.
-        // - Windows: appears_transparent hides the native titlebar while preserving resize/snap borders.
-        // - macOS: appears_transparent + app_owns_titlebar_drag + set_native_titlebar_visibility(false)
-        //   yields dragging/buttons to our custom titlebar without native traffic-light overlap.
-        titlebar: Some(TitlebarOptions {
-            title: Some("Uwu Log".into()),
-            appears_transparent: true,
-            traffic_light_position: None,
-        }),
-        window_decorations: Some(WindowDecorations::Client),
-        app_owns_titlebar_drag: true,
-        window_min_size: Some(size(px(800.0), px(500.0))),
-        ..Default::default()
-    }
+    uwu_ui_gpui::build_window_options(bounds)
 }
 
 fn main() {
@@ -50,6 +31,7 @@ fn main() {
     });
 
     let store = WorkspaceStore::load();
+    let settings = AppSettings::load();
     let _ = uwu_ui_core::theme::ensure_template_file();
     let _ = uwu_core_keymap::ensure_sample_config_file(None);
 
@@ -57,6 +39,7 @@ fn main() {
         .with_assets(UwuIconAssets)
         .run(move |cx| {
             uwu_ui_gpui::load_embedded_fonts(cx);
+            cx.set_text_rendering_mode(gpui::TextRenderingMode::PlatformDefault);
             cx.on_text_scale_factor_change(|cx| {
                 cx.refresh_windows();
             })
@@ -69,8 +52,11 @@ fn main() {
                     .open_window(options, move |window, cx| {
                         #[cfg(target_os = "macos")]
                         window.set_native_titlebar_visibility(false);
-                        let root_entity =
-                            cx.new(|cx| GpuiShellRoot::new_with_startup(cli, store, window, cx));
+                        let root_entity = cx.new(|cx| {
+                            GpuiShellRoot::new_with_startup_and_settings(
+                                cli, store, settings, window, cx,
+                            )
+                        });
 
                         // Ensure OS window close (X button / Alt+F4) cleanly stops sources and persists state.
                         let close_weak = root_entity.downgrade();
@@ -110,7 +96,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::point;
+    use gpui::{point, WindowDecorations};
 
     #[test]
     fn main_window_options_enforce_csd_without_duplicate_os_chrome() {
@@ -119,6 +105,12 @@ mod tests {
         assert_eq!(opts.window_decorations, Some(WindowDecorations::Client));
         assert!(opts.app_owns_titlebar_drag);
         assert_eq!(opts.window_min_size, Some(size(px(800.0), px(500.0))));
+        assert_eq!(opts.app_id.as_deref(), Some(uwu_ui_gpui::APP_ID));
+        let icon = opts
+            .icon
+            .as_ref()
+            .expect("embedded app icon should decode for taskbar/X11 support");
+        assert_eq!(icon.dimensions(), (256, 256));
         let titlebar = opts
             .titlebar
             .expect("titlebar options should preserve OS window title and resizability");

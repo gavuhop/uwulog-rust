@@ -218,10 +218,10 @@ fn stage3_table_header_clamps_widths_and_finds_drop_target() {
     assert_eq!(TABLE_HEADER_HEIGHT, 28.0);
     assert_eq!(TABLE_ROW_HEIGHT, 24.0);
 
-    assert!(clamp_column_width("timestamp", 20.0) >= 130.0);
-    assert!(clamp_column_width("level", 10.0) >= 60.0);
-    assert!(clamp_column_width("message", 30.0) >= 100.0);
-    assert!(clamp_column_width("custom_col", 10.0) >= 40.0);
+    assert_eq!(clamp_column_width("timestamp", 20.0), 40.0);
+    assert_eq!(clamp_column_width("level", 10.0), 40.0);
+    assert_eq!(clamp_column_width("message", 30.0), 40.0);
+    assert_eq!(clamp_column_width("custom_col", 10.0), 40.0);
 
     let cols = vec![
         ColumnItem {
@@ -250,7 +250,7 @@ fn stage3_table_header_clamps_widths_and_finds_drop_target() {
     let theme = sample_theme();
     let col_state = ColumnState::default();
     let _hdr = render_table_header(&cols, &col_state, 0.0, &theme);
-    let _ghost = render_drag_ghost("level", 80.0, 180.0, &theme);
+    let _ghost = render_drag_ghost("level", 80.0, 180.0, None, &theme);
 }
 
 // ============================================================================

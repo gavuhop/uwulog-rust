@@ -36,6 +36,7 @@ impl GpuiShellRoot {
         self.project_picker_input
             .update(cx, |input, cx| input.set_text(query, cx));
         self.project_picker_selected_index = 0;
+        self.project_picker_show_selection = false;
         cx.notify();
     }
 
@@ -80,6 +81,7 @@ impl GpuiShellRoot {
         self.project_picker_input
             .update(cx, |input, cx| input.clear(cx));
         self.project_picker_selected_index = 0;
+        self.project_picker_show_selection = false;
     }
 
     pub(super) fn close_source_switcher_internal(&mut self) {
@@ -98,20 +100,27 @@ impl GpuiShellRoot {
         self.overlays.close(OverlayLayer::RemoteServersModal);
     }
 
+    /// Closes all transient header popovers, search popups, and context menus so opening
+    /// any new header popup, search bar, or modal cleanly replaces the previous one.
+    pub(super) fn dismiss_transient_popups(&mut self, cx: &mut Context<Self>) {
+        self.clear_context_menus();
+        self.close_main_menu_and_restore(cx);
+        self.close_project_picker_internal(cx);
+        self.close_source_switcher_internal();
+        self.close_remote_servers_internal();
+        self.dismiss_search_popups(cx);
+    }
+
     pub(super) fn open_remote_servers_modal(
         &mut self,
         placement: RemoteModalPlacement,
         mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        self.clear_context_menus();
-        self.close_main_menu_and_restore(cx);
-        self.close_project_picker_internal(cx);
-        self.close_source_switcher_internal();
+        self.dismiss_transient_popups(cx);
         self.capture_previous_focus_for_overlay(window.as_deref_mut(), cx);
         self.search_focused = false;
         self.remote_placement_compat = placement;
-        self.close_remote_servers_internal();
 
         let active_location = self.active_session().map(|s| s.session.location.clone());
         let modal = cx.new(|cx| {
@@ -304,6 +313,17 @@ impl GpuiShellRoot {
 
     /// Applies an autocomplete item selected by click and syncs the search input buffer.
     pub fn apply_autocomplete_selection(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        self.apply_autocomplete_selection_in_window(index, None, cx)
+    }
+
+    /// Applies an autocomplete item selected by click, syncs both search input buffers (caret at
+    /// end), and preserves keyboard focus in `window` so typing continues seamlessly.
+    pub fn apply_autocomplete_selection_in_window(
+        &mut self,
+        index: usize,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let updated_query = {
             let Some(session) = self.active_session_mut() else {
                 return false;
@@ -318,6 +338,7 @@ impl GpuiShellRoot {
             {
                 session.view.search.autocomplete.selected_index = index;
                 session.view.search.apply_autocomplete_suggestion(&item);
+                session.view.search.autocomplete.just_applied = false;
                 session.view.search.mark_needs_search();
                 Some(session.view.search.query.clone())
             } else {
@@ -326,14 +347,35 @@ impl GpuiShellRoot {
         };
 
         if let Some(updated_query) = updated_query {
-            self.search_input.set_text(updated_query);
+            self.search_input.set_text(updated_query.clone());
+            self.search_input_entity
+                .update(cx, |input, cx| input.set_text(updated_query, cx));
+            self.autocomplete_scroll_handle.scroll_to_item(0);
             self.search_focused = true;
+            if let Some(w) = window {
+                let search_handle = self.search_input_entity.read(cx).focus_handle(cx);
+                w.focus(&search_handle, cx);
+            }
             self.spawn_search(cx);
             cx.notify();
             true
         } else {
             false
         }
+    }
+
+    /// Syncs pointer hover inside the autocomplete popup with `selected_index` (Zed Ghost List).
+    pub fn set_autocomplete_hovered_index(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some(session) = self.active_session_mut() else {
+            return false;
+        };
+        let ac = &mut session.view.search.autocomplete;
+        if !ac.is_open || index >= ac.suggestions.len() || ac.selected_index == index {
+            return false;
+        }
+        ac.selected_index = index;
+        cx.notify();
+        true
     }
 
     /// Applies a search history entry selected by click and syncs the search input buffer.
@@ -640,12 +682,14 @@ impl GpuiShellRoot {
                 let picker_sessions = self.build_project_picker_sessions();
                 let weak_pk_act = cx.entity().downgrade();
                 let weak_pk_dismiss = cx.entity().downgrade();
+                let weak_pk_hover = cx.entity().downgrade();
                 let picker_fallback = self.project_picker_input.read(cx).state().clone();
                 Some(render_project_picker_popup_interactive(
                     &picker_sessions,
                     &self.workspace_store,
                     &picker_fallback,
-                    self.project_picker_selected_index,
+                    self.project_picker_show_selection
+                        .then_some(self.project_picker_selected_index),
                     viewport_size,
                     &self.theme,
                     ProjectPickerCallbacks {
@@ -657,6 +701,17 @@ impl GpuiShellRoot {
                         on_dismiss: Some(Rc::new(move |_window, cx| {
                             let _ = weak_pk_dismiss.update(cx, |shell, cx| {
                                 shell.dispatch_action(AppAction::CloseProjectPicker, cx);
+                            });
+                        })),
+                        on_hover_index: Some(Rc::new(move |hovered_idx, _window, cx| {
+                            let _ = weak_pk_hover.update(cx, |shell, cx| {
+                                if let Some(idx) = hovered_idx {
+                                    shell.project_picker_selected_index = idx;
+                                }
+                                if shell.project_picker_show_selection {
+                                    shell.project_picker_show_selection = false;
+                                    cx.notify();
+                                }
                             });
                         })),
                         on_search_paint: None,

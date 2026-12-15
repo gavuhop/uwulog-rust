@@ -38,7 +38,8 @@ pub use welcome::{
 };
 
 use crate::components::autocomplete_popup::{
-    render_autocomplete_popup_interactive, AutocompleteDismissCallback, AutocompleteSelectCallback,
+    render_autocomplete_popup_interactive, AutocompleteDismissCallback, AutocompleteHoverCallback,
+    AutocompleteSelectCallback,
 };
 use crate::components::history_popup::{
     render_history_popup_interactive, HistoryClearCallback, HistorySelectCallback,
@@ -77,6 +78,8 @@ pub struct ShellCallbacks {
     pub search_input_entity: Option<gpui::Entity<TextInputEntity>>,
     pub on_body_click: Option<OverlayDismissCallback>,
     pub on_autocomplete_select: Option<AutocompleteSelectCallback>,
+    pub on_autocomplete_hover: Option<AutocompleteHoverCallback>,
+    pub autocomplete_scroll_handle: Option<gpui::ScrollHandle>,
     pub on_history_select: Option<HistorySelectCallback>,
     pub on_history_clear: Option<HistoryClearCallback>,
     pub on_search_popup_dismiss: Option<AutocompleteDismissCallback>,
@@ -159,7 +162,7 @@ pub fn render_overlay_layer_interactive(
                 &[],
                 &empty_store,
                 &empty_input,
-                0,
+                None,
                 viewport_size,
                 theme,
                 ProjectPickerCallbacks {
@@ -329,6 +332,7 @@ pub fn render_shell_body_interactive(
             callbacks.on_search_input_paint,
             callbacks.search_input_entity,
             callbacks.header_trigger_bounds,
+            header::HeaderDragTracker::default(),
         )
     });
 
@@ -449,7 +453,9 @@ pub fn render_shell_body_interactive(
                 anchor,
                 viewport_size,
                 callbacks.on_autocomplete_select,
+                callbacks.on_autocomplete_hover,
                 callbacks.on_search_popup_dismiss.clone(),
+                callbacks.autocomplete_scroll_handle.as_ref(),
             ) {
                 container = container.child(ac_popup);
             } else if let Some(history_popup) = render_history_popup_interactive(

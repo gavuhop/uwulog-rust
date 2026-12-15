@@ -23,8 +23,8 @@ tokio.workspace = true
 uuid.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
-image = { version = "0.25", default-features = false, features = ["png"] }

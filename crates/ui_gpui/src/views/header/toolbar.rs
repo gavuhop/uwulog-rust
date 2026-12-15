@@ -2,14 +2,32 @@
 
 use crate::components::ui::{AppButton, ButtonVariant, CountBadge, IconButton};
 use crate::theme::GpuiTheme;
+use crate::views::header::HeaderDragTracker;
 use gpui::{
-    div, px, AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styled, Window,
+    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
+    Window,
 };
 use std::rc::Rc;
 use uwu_core_workspace::{EnvLoadStatus, SourceType};
 use uwu_icons::IconName;
 use uwu_ui_core::actions::AppAction;
 use uwu_ui_core::session::GuiSession;
+
+/// Wraps an interactive toolbar button so quick clicks fire normally while press-and-drag
+/// promotes to header window movement via [`HeaderDragTracker`].
+fn track_toolbar_control(
+    child: AnyElement,
+    drag_tracker: &Option<HeaderDragTracker>,
+) -> AnyElement {
+    let mut wrap = div().flex_shrink_0();
+    if let Some(tracker) = drag_tracker {
+        let tracker = tracker.clone();
+        wrap = wrap.on_mouse_down(MouseButton::Left, move |_, _, _| {
+            tracker.mark_control_press();
+        });
+    }
+    wrap.child(child).into_any_element()
+}
 
 /// Callback invoked when a toolbar button triggers an [`AppAction`].
 pub type ToolbarActionCallback = Rc<dyn Fn(AppAction, &mut Window, &mut App) + 'static>;
@@ -51,6 +69,15 @@ pub fn render_environment_status_interactive(
     theme: &GpuiTheme,
     on_action: Option<ToolbarActionCallback>,
 ) -> Option<AnyElement> {
+    render_environment_status_with_drag_tracker(session, theme, on_action, None)
+}
+
+fn render_environment_status_with_drag_tracker(
+    session: &GuiSession,
+    theme: &GpuiTheme,
+    on_action: Option<ToolbarActionCallback>,
+    drag_tracker: Option<HeaderDragTracker>,
+) -> Option<AnyElement> {
     match &session.session.env_status {
         EnvLoadStatus::Idle | EnvLoadStatus::Ready { .. } => None,
         EnvLoadStatus::Loading { started_at } => {
@@ -84,15 +111,17 @@ pub fn render_environment_status_interactive(
                     cb(AppAction::StartSource, window, cx);
                 });
             }
-            Some(
-                div()
-                    .flex_shrink_0()
-                    .max_w(px(72.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(retry_btn.render(theme))
-                    .into_any_element(),
-            )
+            let mut wrap = div()
+                .flex_shrink_0()
+                .max_w(px(72.0))
+                .overflow_hidden()
+                .whitespace_nowrap();
+            if let Some(tracker) = drag_tracker {
+                wrap = wrap.on_mouse_down(MouseButton::Left, move |_, _, _| {
+                    tracker.mark_control_press();
+                });
+            }
+            Some(wrap.child(retry_btn.render(theme)).into_any_element())
         }
     }
 }
@@ -114,6 +143,17 @@ pub fn render_toolbar_interactive(
     theme: &GpuiTheme,
     on_action: Option<ToolbarActionCallback>,
 ) -> AnyElement {
+    render_toolbar_with_drag_tracker(session, is_columns_open, theme, on_action, None)
+}
+
+/// Renders the interactive header toolbar wired to `on_action` and an optional [`HeaderDragTracker`].
+pub(crate) fn render_toolbar_with_drag_tracker(
+    session: &GuiSession,
+    is_columns_open: bool,
+    theme: &GpuiTheme,
+    on_action: Option<ToolbarActionCallback>,
+    drag_tracker: Option<HeaderDragTracker>,
+) -> AnyElement {
     let state = build_toolbar_state(session, is_columns_open);
     let mut bar = div()
         .id("header-toolbar")
@@ -122,13 +162,114 @@ pub fn render_toolbar_interactive(
         .items_center()
         .gap(px(3.0));
 
-    if let Some(env_badge) =
-        render_environment_status_interactive(session, theme, on_action.clone())
-    {
+    if let Some(env_badge) = render_environment_status_with_drag_tracker(
+        session,
+        theme,
+        on_action.clone(),
+        drag_tracker.clone(),
+    ) {
         bar = bar.child(env_badge);
     }
 
-    // 1. Columns Modal Toggle Button
+    // 1. Live / Paused Latch Toggle
+    let is_live = session.view.stream(session.view.active_tab).is_auto_scroll;
+    let (latch_icon, latch_label, latch_variant, latch_tooltip) = if is_live {
+        (
+            IconName::Anchor,
+            "Live",
+            ButtonVariant::Selected,
+            "Live Auto-Scroll (click to pause)",
+        )
+    } else {
+        (
+            IconName::Pause,
+            "Paused",
+            ButtonVariant::Default,
+            "Paused (click to jump to Live)",
+        )
+    };
+    let mut latch_btn = AppButton::new("toolbar-latch-btn")
+        .icon(latch_icon)
+        .label(latch_label)
+        .small()
+        .variant(latch_variant)
+        .tooltip(latch_tooltip);
+    if let Some(ref cb) = on_action {
+        let cb = Rc::clone(cb);
+        latch_btn = latch_btn.on_click(move |_, window, cx| {
+            cb(AppAction::ToggleLatch, window, cx);
+        });
+    }
+    bar = bar.child(track_toolbar_control(
+        latch_btn.render(theme),
+        &drag_tracker,
+    ));
+
+    // 2. Single Source Lifecycle Control (Stop when running; Start if never started & empty, else Restart)
+    if state.is_running {
+        let mut stop_btn = IconButton::new("toolbar-stop-btn", IconName::Stop)
+            .size(24.0)
+            .variant(ButtonVariant::Danger)
+            .tooltip("Stop Source");
+        if let Some(ref cb) = on_action {
+            let cb = Rc::clone(cb);
+            stop_btn = stop_btn.on_click(move |_, window, cx| {
+                cb(AppAction::StopSource, window, cx);
+            });
+        }
+        bar = bar.child(track_toolbar_control(stop_btn.render(theme), &drag_tracker));
+    } else if state.can_start
+        && !session.has_auto_started_source
+        && session.session.engine.total_processed() == 0
+    {
+        let mut start_btn = IconButton::new("toolbar-start-btn", IconName::Play)
+            .size(24.0)
+            .variant(ButtonVariant::Success)
+            .tooltip("Start Source");
+        if let Some(ref cb) = on_action {
+            let cb = Rc::clone(cb);
+            start_btn = start_btn.on_click(move |_, window, cx| {
+                cb(AppAction::StartSource, window, cx);
+            });
+        }
+        bar = bar.child(track_toolbar_control(
+            start_btn.render(theme),
+            &drag_tracker,
+        ));
+    } else {
+        let mut restart_btn = IconButton::new("toolbar-restart-btn", IconName::Restart)
+            .size(24.0)
+            .variant(ButtonVariant::Ghost)
+            .tooltip("Restart Source");
+        if let Some(ref cb) = on_action {
+            let cb = Rc::clone(cb);
+            restart_btn = restart_btn.on_click(move |_, window, cx| {
+                cb(AppAction::RestartSource, window, cx);
+            });
+        }
+        bar = bar.child(track_toolbar_control(
+            restart_btn.render(theme),
+            &drag_tracker,
+        ));
+    }
+
+    // 3. Source Launch / Settings Button
+    let mut settings_btn = IconButton::new("toolbar-settings-btn", IconName::Settings)
+        .size(24.0)
+        .variant(ButtonVariant::Ghost)
+        .tooltip("Run Command & Source Settings (Alt+R)");
+    if let Some(ref cb) = on_action {
+        let cb = Rc::clone(cb);
+        settings_btn = settings_btn.on_click(move |_, window, cx| {
+            cb(AppAction::OpenLaunchModal, window, cx);
+        });
+    }
+    bar = bar.child(track_toolbar_control(
+        settings_btn.render(theme),
+        &drag_tracker,
+    ));
+
+    // 4. Columns Modal Toggle Button
     let col_variant = if state.is_columns_open {
         ButtonVariant::Selected
     } else {
@@ -148,93 +289,7 @@ pub fn render_toolbar_interactive(
         let cb = Rc::clone(cb);
         cols_btn = cols_btn.on_click(move |_, window, cx| cb(action.clone(), window, cx));
     }
-    bar = bar.child(cols_btn.render(theme));
-
-    // 2. Source Launch / Settings Button
-    let mut settings_btn = IconButton::new("toolbar-settings-btn", IconName::Settings)
-        .size(24.0)
-        .variant(ButtonVariant::Ghost)
-        .tooltip("Run Command & Source Settings (Alt+R)");
-    if let Some(ref cb) = on_action {
-        let cb = Rc::clone(cb);
-        settings_btn = settings_btn.on_click(move |_, window, cx| {
-            cb(AppAction::OpenLaunchModal, window, cx);
-        });
-    }
-    bar = bar.child(settings_btn.render(theme));
-
-    // 3. Single Source Lifecycle Control (Stop when running; Start if never started & empty, else Restart)
-    if state.is_running {
-        let mut stop_btn = IconButton::new("toolbar-stop-btn", IconName::Stop)
-            .size(24.0)
-            .variant(ButtonVariant::Danger)
-            .tooltip("Stop Source");
-        if let Some(ref cb) = on_action {
-            let cb = Rc::clone(cb);
-            stop_btn = stop_btn.on_click(move |_, window, cx| {
-                cb(AppAction::StopSource, window, cx);
-            });
-        }
-        bar = bar.child(stop_btn.render(theme));
-    } else if state.can_start
-        && !session.has_auto_started_source
-        && session.session.engine.total_processed() == 0
-    {
-        let mut start_btn = IconButton::new("toolbar-start-btn", IconName::Play)
-            .size(24.0)
-            .variant(ButtonVariant::Success)
-            .tooltip("Start Source");
-        if let Some(ref cb) = on_action {
-            let cb = Rc::clone(cb);
-            start_btn = start_btn.on_click(move |_, window, cx| {
-                cb(AppAction::StartSource, window, cx);
-            });
-        }
-        bar = bar.child(start_btn.render(theme));
-    } else {
-        let mut restart_btn = IconButton::new("toolbar-restart-btn", IconName::Restart)
-            .size(24.0)
-            .variant(ButtonVariant::Ghost)
-            .tooltip("Restart Source");
-        if let Some(ref cb) = on_action {
-            let cb = Rc::clone(cb);
-            restart_btn = restart_btn.on_click(move |_, window, cx| {
-                cb(AppAction::RestartSource, window, cx);
-            });
-        }
-        bar = bar.child(restart_btn.render(theme));
-    }
-
-    // 4. Live / Paused Latch Toggle
-    let is_live = session.view.stream(session.view.active_tab).is_auto_scroll;
-    let (latch_icon, latch_label, latch_variant, latch_tooltip) = if is_live {
-        (
-            IconName::Anchor,
-            "Live",
-            ButtonVariant::Selected,
-            "Live Auto-Scroll (click to pause)",
-        )
-    } else {
-        (
-            IconName::Pause,
-            "Paused",
-            ButtonVariant::Outline,
-            "Paused (click to jump to Live)",
-        )
-    };
-    let mut latch_btn = AppButton::new("toolbar-latch-btn")
-        .icon(latch_icon)
-        .label(latch_label)
-        .small()
-        .variant(latch_variant)
-        .tooltip(latch_tooltip);
-    if let Some(ref cb) = on_action {
-        let cb = Rc::clone(cb);
-        latch_btn = latch_btn.on_click(move |_, window, cx| {
-            cb(AppAction::ToggleLatch, window, cx);
-        });
-    }
-    bar = bar.child(latch_btn.render(theme));
+    bar = bar.child(track_toolbar_control(cols_btn.render(theme), &drag_tracker));
 
     bar.into_any_element()
 }

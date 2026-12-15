@@ -43,7 +43,7 @@ impl Tooltip {
             .font_ui()
             .text_ui_sm()
             .text_color(theme.text.primary)
-            .max_w(px(320.0))
+            .max_w(px(420.0))
             .child(div().child(self.text));
 
         if let Some(meta) = self.meta {
@@ -79,6 +79,19 @@ pub fn tooltip_view(
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
     move |_, cx| cx.new(|_| Tooltip::text(text.clone())).into()
+}
+
+/// Returns a GPUI `.tooltip(...)` builder closure with primary text and secondary metadata.
+pub fn tooltip_with_meta_view(
+    text: impl Into<SharedString>,
+    meta: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    let meta = meta.into();
+    move |_, cx| {
+        cx.new(|_| Tooltip::text(text.clone()).meta(meta.clone()))
+            .into()
+    }
 }
 
 #[cfg(test)]

@@ -1,10 +1,10 @@
 //! Pure GPUI Welcome / Empty-State View.
 
-use crate::components::ui::{AppButton, ButtonVariant, IconButton};
+use crate::components::ui::{AppButton, ButtonVariant, IconButton, ListItem, ScrollableList};
 use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
     div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    StatefulInteractiveElement, Styled, Window,
 };
 use std::rc::Rc;
 use uwu_core_workspace::WorkspaceStore;
@@ -86,15 +86,7 @@ pub fn render_welcome_view_interactive(
                 .child("RECENT PROJECTS"),
         );
 
-        let mut list = div()
-            .id("welcome-recent-projects-scroll")
-            .w_full()
-            .max_h(px(240.0))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(4.0));
-        let hover_bg = theme.surfaces.surface0;
+        let mut list = ScrollableList::new("welcome-recent-projects-scroll", px(240.0));
         let text_primary = theme.text.primary;
 
         for (idx, (ws, label)) in store
@@ -109,33 +101,6 @@ pub fn render_welcome_view_interactive(
             } else {
                 IconName::Folder
             };
-            let mut row = div()
-                .id(SharedString::from(format!("welcome-recent-{idx}")))
-                .flex_shrink_0()
-                .w_full()
-                .min_h(px(38.0))
-                .px(px(8.0))
-                .py(px(5.0))
-                .rounded(px(6.0))
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .text_ui()
-                .text_color(text_primary)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg));
-
-            if let Some(ref cb) = on_action {
-                let open_cb = Rc::clone(cb);
-                let ws_clone = ws.clone();
-                row = row.on_click(move |_, window, cx| {
-                    open_cb(
-                        AppAction::OpenWorkspace(Box::new(ws_clone.clone())),
-                        window,
-                        cx,
-                    );
-                });
-            }
 
             let mut remove_btn =
                 IconButton::new(format!("welcome-recent-remove-{idx}"), IconName::Close).size(20.0);
@@ -159,6 +124,7 @@ pub fn render_welcome_view_interactive(
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .text_ui()
+                        .ui_label_line_height()
                         .text_color(text_primary)
                         .child(label),
                 );
@@ -170,20 +136,26 @@ pub fn render_welcome_view_interactive(
                         .text_ellipsis()
                         .font_buffer()
                         .text_ui_sm()
+                        .ui_label_line_height()
                         .text_color(theme.text.muted)
                         .child(summary),
                 );
             }
 
-            row = row
-                .child(
+            let mut row = ListItem::new(format!("welcome-recent-{idx}"))
+                .min_height(px(38.0))
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .gap(px(10.0))
+                .start_slot(
                     gpui_svg(row_icon)
                         .size(px(15.0))
                         .flex_shrink_0()
                         .text_color(theme.text.accent),
                 )
                 .child(text_col)
-                .child(
+                .end_slot(
                     div()
                         .flex_shrink_0()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -192,7 +164,19 @@ pub fn render_welcome_view_interactive(
                         .child(remove_btn.render(theme)),
                 );
 
-            list = list.child(row);
+            if let Some(ref cb) = on_action {
+                let open_cb = Rc::clone(cb);
+                let ws_clone = ws.clone();
+                row = row.on_click(move |_, window, cx| {
+                    open_cb(
+                        AppAction::OpenWorkspace(Box::new(ws_clone.clone())),
+                        window,
+                        cx,
+                    );
+                });
+            }
+
+            list = list.child(row.render(theme));
         }
 
         let mut open_local_btn = AppButton::new("welcome-open-local")
@@ -222,7 +206,7 @@ pub fn render_welcome_view_interactive(
         }
 
         card = card
-            .child(list)
+            .child(list.render())
             .child(
                 div()
                     .flex_shrink_0()

@@ -112,14 +112,7 @@ pub fn render_folder_picker_subview_interactive(
         folder_picker_view_items(folder_state);
     let scroll_h = calculate_adaptive_scroll_height(total_items, 29.0, max_list_height.max(110.0));
 
-    let mut list = div()
-        .id("remote-folder-picker-scroll")
-        .w_full()
-        .max_h(px(scroll_h))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(1.0));
+    let mut list = div().w_full().flex().flex_col();
 
     let mut current_ix = 0;
 
@@ -216,5 +209,13 @@ pub fn render_folder_picker_subview_interactive(
         );
     }
 
-    root.child(list).into_any_element()
+    root.child(
+        div()
+            .id("remote-folder-picker-scroll")
+            .w_full()
+            .max_h(px(scroll_h))
+            .overflow_y_scroll()
+            .child(list),
+    )
+    .into_any_element()
 }

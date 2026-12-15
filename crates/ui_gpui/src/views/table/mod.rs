@@ -17,7 +17,7 @@ use gpui::{
     ScrollEvent, ScrollStrategy, SharedString, Styled, UniformListScrollHandle, WeakEntity, Window,
 };
 use header::{
-    clamp_column_width, render_drag_ghost, render_table_header_interactive,
+    clamp_column_width, render_column_dividers, render_drag_ghost, render_table_header_interactive,
     resolve_effective_columns, total_visible_columns_width, TableHeaderCallbacks,
 };
 use std::cell::Cell;
@@ -257,6 +257,7 @@ pub enum LogTableEvent {
         col_name: String,
         width: f32,
         pointer_x: f32,
+        pointer_y: f32,
     },
     BeginColumnResize {
         col_name: String,
@@ -269,6 +270,7 @@ pub enum LogTableEvent {
 pub struct LogTableView {
     shell: WeakEntity<GpuiShellRoot>,
     focus_handle: FocusHandle,
+    hovered_resize_col: Option<String>,
 }
 
 impl LogTableView {
@@ -276,6 +278,7 @@ impl LogTableView {
         Self {
             shell,
             focus_handle: cx.focus_handle(),
+            hovered_resize_col: None,
         }
     }
 }
@@ -322,6 +325,7 @@ impl Render for LogTableView {
         let weak_hsb = cx.entity().downgrade();
         let weak_hdr_drag = cx.entity().downgrade();
         let weak_hdr_resize = cx.entity().downgrade();
+        let weak_hdr_resize_hover = cx.entity().downgrade();
 
         let callbacks = TableCallbacks {
             on_action: Some(Rc::new(move |action, _window, cx| {
@@ -361,12 +365,13 @@ impl Render for LogTableView {
                 });
             })),
             header: TableHeaderCallbacks {
-                on_drag_start: Some(Rc::new(move |name, width, px_x, _window, cx| {
+                on_drag_start: Some(Rc::new(move |name, width, px_x, px_y, _window, cx| {
                     let _ = weak_hdr_drag.update(cx, |_, cx| {
                         cx.emit(LogTableEvent::BeginHeaderDrag {
                             col_name: name,
                             width,
                             pointer_x: px_x,
+                            pointer_y: px_y,
                         });
                     });
                 })),
@@ -379,8 +384,32 @@ impl Render for LogTableView {
                         });
                     });
                 })),
+                on_resize_hover: Some(Rc::new(move |name, is_hovered, _window, cx| {
+                    let _ = weak_hdr_resize_hover.update(cx, |view, cx| {
+                        let changed = if is_hovered {
+                            if view.hovered_resize_col.as_deref() != Some(name.as_str()) {
+                                view.hovered_resize_col = Some(name);
+                                true
+                            } else {
+                                false
+                            }
+                        } else if view.hovered_resize_col.as_deref() == Some(name.as_str()) {
+                            view.hovered_resize_col = None;
+                            true
+                        } else {
+                            false
+                        };
+                        if changed {
+                            cx.notify();
+                        }
+                    });
+                })),
             },
         };
+
+        let active_resize_col = shell
+            .active_column_resize_col()
+            .or(self.hovered_resize_col.as_deref());
 
         render_log_table_live(
             self.shell.clone(),
@@ -390,6 +419,8 @@ impl Render for LogTableView {
             session_scroll.tab(tab),
             Some((table_w, vh)),
             shell.header_drag_pointer_x(),
+            shell.header_drag_pointer_y(),
+            active_resize_col,
             shell.autoscroll_state(),
             shell.theme(),
             callbacks,
@@ -564,32 +595,6 @@ fn render_stream_tab_bar(
 
     bar = bar.child(left_label).child(right_actions);
     Some(bar.into_any_element())
-}
-
-fn render_unlatched_pill(theme: &GpuiTheme, on_action: Option<&TableActionCallback>) -> AnyElement {
-    let mut btn = AppButton::new("table-latch-pill-btn")
-        .label("Paused • Jump to Live")
-        .icon(IconName::Anchor)
-        .small()
-        .variant(ButtonVariant::Primary)
-        .bordered();
-    if let Some(cb) = on_action {
-        let cb = Rc::clone(cb);
-        btn = btn.on_click(move |_, window, cx| {
-            cb(AppAction::Latch, window, cx);
-        });
-    }
-
-    div()
-        .id("table-latch-pill-container")
-        .absolute()
-        .bottom(px(14.0))
-        .right(px(20.0))
-        .rounded(px(12.0))
-        .bg(theme.surfaces.mantle.opacity(0.94))
-        .p(px(2.0))
-        .child(btn.render(theme))
-        .into_any_element()
 }
 
 fn render_vertical_scrollbar(
@@ -898,6 +903,7 @@ pub fn render_log_table(session: &GuiSession, tab: ActiveTab, theme: &GpuiTheme)
         &session.view.shared.columns,
         h_scroll,
         None,
+        None,
         theme,
         TableHeaderCallbacks::default(),
     );
@@ -922,12 +928,16 @@ pub fn render_log_table(session: &GuiSession, tab: ActiveTab, theme: &GpuiTheme)
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .child(list),
+            .child(list)
+            .child(render_column_dividers(
+                &visible_cols,
+                h_scroll,
+                None,
+                theme,
+                None,
+                None,
+            )),
     );
-
-    if !stream.is_auto_scroll && row_count > 0 {
-        root = root.child(render_unlatched_pill(theme, None));
-    }
 
     root.into_any_element()
 }
@@ -943,6 +953,8 @@ pub fn render_log_table_live(
     scroll_state: &TabScrollState,
     viewport_size: Option<(f32, f32)>,
     drag_pointer_x: Option<f32>,
+    drag_pointer_y: Option<f32>,
+    active_resize_col: Option<&str>,
     autoscroll: Option<(AutoScrollState, AutoScrollDirection)>,
     theme: &GpuiTheme,
     callbacks: TableCallbacks,
@@ -1035,11 +1047,14 @@ pub fn render_log_table_live(
     .track_scroll(&scroll_state.list_handle)
     .size_full();
 
+    let divider_resize_start = callbacks.header.on_resize_start.clone();
+    let divider_resize_hover = callbacks.header.on_resize_hover.clone();
     let header_el = render_table_header_interactive(
         &visible_cols,
         &session.view.shared.columns,
         h_scroll,
         drag_pointer_x,
+        active_resize_col,
         theme,
         callbacks.header,
     );
@@ -1055,13 +1070,15 @@ pub fn render_log_table_live(
 
     let body_bounds_cell = Rc::clone(&scroll_state.body_bounds);
     let vsb_bounds_cell = Rc::clone(&scroll_state.vscrollbar_bounds);
+    // Child indices inside `body_wrap`:
+    //   0 = virtualized `list`, 1 = full-height `column_dividers`, 2 = optional `v_sb`.
     let mut body_wrap = div()
         .on_children_prepainted(move |children_bounds, _window, _cx| {
             if let Some(first) = children_bounds.first().copied() {
                 body_bounds_cell.set(Some(first));
             }
             if has_v_sb {
-                vsb_bounds_cell.set(children_bounds.get(1).copied());
+                vsb_bounds_cell.set(children_bounds.get(2).copied());
             } else {
                 vsb_bounds_cell.set(None);
             }
@@ -1074,7 +1091,15 @@ pub fn render_log_table_live(
         .min_h_0()
         .w_full()
         .overflow_hidden()
-        .child(list);
+        .child(list)
+        .child(render_column_dividers(
+            &visible_cols,
+            h_scroll,
+            active_resize_col,
+            theme,
+            divider_resize_start,
+            divider_resize_hover,
+        ));
 
     if let Some(scroll_cb) = callbacks.on_scroll_wheel {
         body_wrap = body_wrap.on_scroll(move |ev, window, cx| {
@@ -1096,10 +1121,6 @@ pub fn render_log_table_live(
 
     if let Some(v_sb) = v_sb_opt {
         body_wrap = body_wrap.child(v_sb);
-    }
-
-    if !stream.is_auto_scroll && row_count > 0 {
-        body_wrap = body_wrap.child(render_unlatched_pill(theme, callbacks.on_action.as_ref()));
     }
 
     if let Some((auto_state, direction)) = autoscroll {
@@ -1158,7 +1179,13 @@ pub fn render_log_table_live(
                 .iter()
                 .find(|c| c.name == drag.name)
                 .map_or(drag.width, |c| clamp_column_width(&c.name, c.width));
-            root = root.child(render_drag_ghost(&drag.name, w, px_x, theme));
+            root = root.child(render_drag_ghost(
+                &drag.name,
+                w,
+                px_x,
+                drag_pointer_y,
+                theme,
+            ));
         }
     }
 

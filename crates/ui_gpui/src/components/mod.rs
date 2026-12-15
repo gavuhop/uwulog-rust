@@ -7,7 +7,7 @@ pub mod ui;
 
 pub use autocomplete_popup::{
     render_autocomplete_popup, render_autocomplete_popup_interactive, AutocompleteDismissCallback,
-    AutocompletePopupModel, AutocompleteSelectCallback,
+    AutocompleteHoverCallback, AutocompletePopupModel, AutocompleteSelectCallback,
 };
 pub use history_popup::{
     render_history_popup, render_history_popup_interactive, HistoryClearCallback,

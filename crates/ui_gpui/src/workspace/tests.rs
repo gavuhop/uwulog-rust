@@ -356,12 +356,20 @@ mod suite {
         });
         cx.run_until_parked();
 
-        // Ctrl+F focuses search bar
+        // Ctrl+F focuses search bar and immediately opens Phase 1 schema autocomplete
         cx.simulate_keystrokes("ctrl-f");
         cx.run_until_parked();
         view.read_with(cx, |shell, _cx| {
             assert!(shell.is_search_focused());
-            assert_eq!(shell.active_context(), KeyContext::SearchInput);
+            assert_eq!(shell.active_context(), KeyContext::Autocomplete);
+            let ac = &shell
+                .active_session()
+                .expect("session")
+                .view
+                .search
+                .autocomplete;
+            assert!(ac.is_open);
+            assert_eq!(ac.suggestions.len(), 2);
         });
 
         // Typing "l" opens schema autocomplete and promotes context to Autocomplete
@@ -1277,10 +1285,28 @@ mod suite {
         });
         cx.run_until_parked();
 
-        // 1. Resize "timestamp" narrower than min -> clamped to 130.0, then wider -> 220.0
+        // 1. Resize "timestamp" freely down to 50.0, below min -> clamped to 40.0, then wider -> 220.0
         view.update(cx, |shell, cx| {
             shell.begin_column_resize("timestamp".to_string(), 150.0, 150.0, cx);
             shell.update_pointer_drag(50.0, 45.0, cx);
+        });
+        view.read_with(cx, |shell, _cx| {
+            assert_eq!(shell.active_column_resize_col(), Some("timestamp"));
+            let ts_w = shell
+                .active_session()
+                .expect("s")
+                .view
+                .shared
+                .columns
+                .columns
+                .iter()
+                .find(|c| c.name == "timestamp")
+                .map(|c| c.width);
+            assert_eq!(ts_w, Some(50.0));
+        });
+
+        view.update(cx, |shell, cx| {
+            shell.update_pointer_drag(10.0, 45.0, cx);
         });
         view.read_with(cx, |shell, _cx| {
             let ts_w = shell
@@ -1293,7 +1319,7 @@ mod suite {
                 .iter()
                 .find(|c| c.name == "timestamp")
                 .map(|c| c.width);
-            assert_eq!(ts_w, Some(130.0));
+            assert_eq!(ts_w, Some(40.0));
         });
 
         view.update(cx, |shell, cx| {
@@ -1301,6 +1327,7 @@ mod suite {
             shell.end_pointer_drag(cx);
         });
         view.read_with(cx, |shell, _cx| {
+            assert_eq!(shell.active_column_resize_col(), None);
             let ts_w = shell
                 .active_session()
                 .expect("s")
@@ -1332,6 +1359,64 @@ mod suite {
                 .collect();
             assert_eq!(names, vec!["level", "timestamp", "message"]);
             assert!(cols.layout_version >= 1);
+        });
+    }
+
+    #[gpui::test]
+    fn stage3_simulated_pointer_drag_on_body_column_divider_resizes_column(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{Modifiers, MouseButton};
+
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let _guard = rt.enter();
+
+        let (view, cx) = cx.add_window_view(GpuiShellRoot::new);
+        cx.simulate_window_resize(cx.window_handle(), size(px(900.0), px(500.0)));
+
+        let mut session = sample_session();
+        session.view.stream_mut(ActiveTab::Filtered).cached_logs = vec![
+            make_stage3_log(1, "INFO", "divider drag row 1"),
+            make_stage3_log(2, "WARN", "divider drag row 2"),
+        ];
+        view.update(cx, |shell, cx| {
+            shell.sessions_mut().push(session);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Default timestamp width is 150px, so its full-height body divider strip spans [146, 153).
+        // Drag directly on the vertical divider inside the table body (y = 180, well below header).
+        let start_pt = point(px(149.0), px(180.0));
+        let end_pt = point(px(230.0), px(180.0));
+
+        cx.simulate_mouse_down(start_pt, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _cx| {
+            assert_eq!(
+                shell.active_column_resize_col(),
+                Some("timestamp"),
+                "mouse_down on body column divider must initiate column resize"
+            );
+        });
+
+        cx.simulate_mouse_move(end_pt, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(end_pt, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+
+        view.read_with(cx, |shell, _cx| {
+            assert_eq!(shell.active_column_resize_col(), None);
+            let ts_w = shell
+                .active_session()
+                .expect("s")
+                .view
+                .shared
+                .columns
+                .columns
+                .iter()
+                .find(|c| c.name == "timestamp")
+                .map(|c| c.width);
+            assert_eq!(ts_w, Some(231.0));
         });
     }
 
@@ -1412,61 +1497,29 @@ mod suite {
         });
         cx.run_until_parked();
 
-        // 2. Open cell context menu -> wheel must NOT unlatch or scroll
+        // 2. Open ProjectPicker (floating popover) -> scrolling OVER THE TABLE (outside popover panel)
+        // MUST scroll/unlatch the table, while scrolling INSIDE the popover panel must NOT.
         view.update(cx, |shell, cx| {
-            shell.open_cell_context_menu_at(
-                OpenCellContextMenu {
-                    event_id: 100,
-                    col_name: "message".to_string(),
-                    raw_cell_val: "occlude row 100".to_string(),
-                    is_row_highlighted: false,
-                    is_raw_tab: false,
-                    anchor_x: 240.0,
-                    anchor_y: 180.0,
-                },
-                cx,
-            );
+            assert!(shell.dispatch_action(AppAction::ToggleProjectPicker, cx));
+            assert!(shell.overlays().is_open(OverlayLayer::ProjectPicker));
         });
+        cx.refresh().expect("refresh project picker");
+
+        let picker_bounds =
+            cx.debug_bounds("zed-project-picker-popup")
+                .unwrap_or(gpui::Bounds::new(
+                    point(px(34.0), px(36.0)),
+                    size(px(320.0), px(300.0)),
+                ));
+        // Scroll INSIDE the popover panel -> must NOT unlatch or scroll the table
+        let wheel_inside_popover = ScrollEvent {
+            position: picker_bounds.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(66.0))),
+            modifiers: Modifiers::default(),
+            ..Default::default()
+        };
+        cx.simulate_event(wheel_inside_popover);
         cx.run_until_parked();
-
-        cx.simulate_event(wheel_up.clone());
-        view.update(cx, |shell, cx| {
-            shell.handle_table_scroll_wheel(&wheel_up, cx);
-        });
-        cx.run_until_parked();
-
-        view.read_with(cx, |shell, _cx| {
-            let s = shell.active_session().expect("session");
-            assert!(
-                s.view.stream(ActiveTab::Filtered).is_auto_scroll,
-                "Wheel over open cell context menu must NOT unlatch live stream"
-            );
-            let st = shell
-                .table_scroll_state(sid)
-                .expect("scroll")
-                .tab(ActiveTab::Filtered);
-            assert_eq!(st.h_scroll_offset, 0.0);
-            assert!((st.vertical_offset_px() - baseline_v).abs() < 0.5);
-        });
-
-        // Close cell context menu
-        view.update(cx, |shell, cx| {
-            assert!(shell.close_cell_context_menu(cx));
-        });
-        cx.run_until_parked();
-
-        // 3. Open search history popup -> wheel must NOT unlatch or scroll
-        view.update(cx, |shell, cx| {
-            assert!(shell.dispatch_action(AppAction::ToggleSearchHistory, cx));
-        });
-        cx.run_until_parked();
-
-        cx.simulate_event(wheel_up.clone());
-        view.update(cx, |shell, cx| {
-            shell.handle_table_scroll_wheel(&wheel_up, cx);
-        });
-        cx.run_until_parked();
-
         view.read_with(cx, |shell, _cx| {
             assert!(
                 shell
@@ -1475,11 +1528,66 @@ mod suite {
                     .view
                     .stream(ActiveTab::Filtered)
                     .is_auto_scroll,
-                "Wheel while search history popup is open must NOT unlatch live stream"
+                "Wheel INSIDE floating popover panel must NOT unlatch live stream"
             );
         });
 
-        // Dismiss history popup -> now wheel-up MUST unlatch the overflowing table
+        // Scroll OUTSIDE the popover panel (over the table on the right inside 800x500) -> MUST unlatch & scroll!
+        let wheel_over_table = ScrollEvent {
+            position: point(px(600.0), px(300.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(66.0))),
+            modifiers: Modifiers::default(),
+            ..Default::default()
+        };
+        cx.simulate_event(wheel_over_table);
+        cx.run_until_parked();
+
+        view.read_with(cx, |shell, _cx| {
+            assert!(
+                !shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .stream(ActiveTab::Filtered)
+                    .is_auto_scroll,
+                "Wheel over table while floating popover (ProjectPicker) is open MUST scroll/unlatch table"
+            );
+        });
+
+        // Re-latch and verify Search History popup also allows scrolling over the table
+        view.update(cx, |shell, cx| {
+            shell
+                .active_session_mut()
+                .expect("session")
+                .view
+                .stream_mut(ActiveTab::Filtered)
+                .is_auto_scroll = true;
+            assert!(shell.dispatch_action(AppAction::ToggleSearchHistory, cx));
+        });
+        cx.refresh().expect("refresh search history");
+
+        let wheel_over_table_2 = ScrollEvent {
+            position: point(px(700.0), px(420.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(66.0))),
+            modifiers: Modifiers::default(),
+            ..Default::default()
+        };
+        cx.simulate_event(wheel_over_table_2);
+        cx.run_until_parked();
+
+        view.read_with(cx, |shell, _cx| {
+            assert!(
+                !shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .stream(ActiveTab::Filtered)
+                    .is_auto_scroll,
+                "Wheel over table while Search History popup is open MUST scroll/unlatch table"
+            );
+        });
+
+        // Dismiss history popup -> verify wheel-up still works normally
         view.update(cx, |shell, cx| {
             assert!(shell.dispatch_action(AppAction::DismissTopLayer, cx));
         });
@@ -2113,7 +2221,7 @@ mod suite {
             assert_eq!(shell.theme().id, "catppuccin-mocha");
             assert!(shell.overlays().is_empty());
             assert_eq!(
-                shell.workspace_store().active_theme.as_deref(),
+                shell.app_settings().theme.as_deref(),
                 Some("catppuccin-mocha")
             );
             // Restore default theme for subsequent tests
@@ -2155,6 +2263,7 @@ mod suite {
                 OpenFieldContextMenu {
                     key: "service".to_string(),
                     value: "billing".to_string(),
+                    selected_text: None,
                     anchor_x: 720.0,
                     anchor_y: 260.0,
                 },
@@ -2646,6 +2755,7 @@ mod suite {
                 OpenFieldContextMenu {
                     key: "service".to_string(),
                     value: "api".to_string(),
+                    selected_text: None,
                     anchor_x: 200.0,
                     anchor_y: 200.0,
                 },
@@ -2842,7 +2952,8 @@ mod suite {
         );
 
         let mut store = WorkspaceStore::default();
-        store.active_theme = Some("catppuccin-mocha".to_string());
+        let mut settings = uwu_core_workspace::AppSettings::default();
+        settings.set_theme("catppuccin-mocha");
         store.add_or_update(ws1.clone());
         store.add_or_update(ws2.clone());
         store.recent_workspaces.push(ephemeral_ws.clone());
@@ -2859,7 +2970,7 @@ mod suite {
 
         let empty_cli = CliArgs::try_parse_from(["uwu-gui"]).expect("empty cli");
         let (view, cx) = cx.add_window_view(|window, cx| {
-            GpuiShellRoot::new_with_startup(empty_cli, store, window, cx)
+            GpuiShellRoot::new_with_startup_and_settings(empty_cli, store, settings, window, cx)
         });
 
         view.update(cx, |shell, cx| {
@@ -2972,7 +3083,7 @@ mod suite {
                 "QuitApp must record active workspace ID"
             );
             assert_eq!(
-                shell.workspace_store().active_theme.as_deref(),
+                shell.app_settings().theme.as_deref(),
                 Some(shell.theme().id.as_str())
             );
             let ws2_key =
@@ -3405,8 +3516,10 @@ mod suite {
 
         primary_handle
             .update(cx, |root, _window, cx| {
+                root.app_settings_mut().set_theme("tokyo-night");
+                root.app_settings_mut().set_zoom_factor(1.4);
+                root.zoom_factor = 1.4;
                 let store = root.workspace_store_mut();
-                store.active_theme = Some("tokyo-night".to_string());
                 store.add_or_update(ws_other_recent.clone());
                 store
                     .ssh_connections
@@ -3441,9 +3554,13 @@ mod suite {
         secondary_handle
             .update(cx, |sec_shell, window, cx| {
                 assert_eq!(
-                    sec_shell.workspace_store().active_theme.as_deref(),
+                    sec_shell.app_settings().theme.as_deref(),
                     Some("tokyo-night"),
-                    "Secondary window must inherit active_theme in WorkspaceStore"
+                    "Secondary window must inherit theme in AppSettings"
+                );
+                assert!(
+                    (sec_shell.zoom_factor() - 1.4).abs() < 0.001,
+                    "Secondary window must inherit zoom_factor from primary window"
                 );
                 assert_eq!(
                     sec_shell.workspace_store().ssh_connections.len(),
@@ -3825,5 +3942,631 @@ mod suite {
             search_blurred,
             "Clicking table must blur search_input_entity"
         );
+    }
+
+    #[gpui::test]
+    fn shell_clicking_search_opens_autocomplete_and_preserves_focus_across_phases(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::Modifiers;
+        use uwu_ui_core::state::SuggestionKind;
+
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let _guard = rt.enter();
+
+        let (view, cx) = cx.add_window_view(GpuiShellRoot::new);
+        cx.simulate_window_resize(cx.window_handle(), size(px(900.0), px(560.0)));
+
+        view.update(cx, |shell, cx| {
+            let mut session = sample_session();
+            session.view.search.sync_schema([
+                ("level".to_string(), uwu_core_schema::FieldType::Text),
+                ("latency".to_string(), uwu_core_schema::FieldType::Number),
+                ("service".to_string(), uwu_core_schema::FieldType::Text),
+            ]);
+            shell.sessions_mut().push(session);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Clicking into the empty search input must open Phase 1 key suggestions immediately
+        let search_bounds = view.read_with(cx, |shell, cx| {
+            shell
+                .search_input_bounds(cx)
+                .expect("search input bounds must be recorded")
+        });
+        cx.simulate_click(search_bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+
+        view.read_with(cx, |shell, _cx| {
+            assert!(shell.is_search_focused());
+            assert_eq!(shell.active_context(), KeyContext::Autocomplete);
+            let ac = &shell
+                .active_session()
+                .expect("session")
+                .view
+                .search
+                .autocomplete;
+            assert!(ac.is_open, "Clicking search must open Phase 1 suggestions");
+            assert_eq!(ac.suggestions.len(), 3);
+            assert_eq!(ac.suggestions[0].kind, SuggestionKind::Key);
+        });
+
+        // Hovering row 1 syncs selected_index (Zed Ghost List)
+        view.update(cx, |shell, cx| {
+            assert!(shell.set_autocomplete_hovered_index(1, cx));
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _cx| {
+            assert_eq!(
+                shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .search
+                    .autocomplete
+                    .selected_index,
+                1
+            );
+        });
+
+        // Selecting Phase 1 key transitions to Phase 2 operators, syncs search_input_entity, and keeps focus
+        let focused_after_phase1 = view.update_in(cx, |shell, window, cx| {
+            assert!(shell.apply_autocomplete_selection_in_window(1, Some(window), cx));
+            shell
+                .search_input_entity
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        });
+        cx.run_until_parked();
+
+        assert!(
+            focused_after_phase1,
+            "Selecting Phase 1 suggestion must keep search_input_entity focused"
+        );
+        view.read_with(cx, |shell, cx| {
+            let session = shell.active_session().expect("session");
+            let q = &session.view.search.query;
+            assert!(q.ends_with(':'), "Expected key ending with ':', got '{q}'");
+            assert_eq!(shell.search_input().text(), q.as_str());
+            assert_eq!(shell.search_input_entity.read(cx).text(), q.as_str());
+            assert!(session.view.search.autocomplete.is_open);
+            assert_eq!(
+                session.view.search.autocomplete.suggestions[0].kind,
+                SuggestionKind::OperatorOrValue
+            );
+        });
+
+        // Escape closes autocomplete while keeping search focused (KeyContext::SearchInput)
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _cx| {
+            assert!(shell.is_search_focused());
+            assert_eq!(shell.active_context(), KeyContext::SearchInput);
+            assert!(
+                !shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .search
+                    .autocomplete
+                    .is_open
+            );
+        });
+
+        // Clicking search again re-opens suggestions
+        cx.simulate_click(search_bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _cx| {
+            assert!(
+                shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .search
+                    .autocomplete
+                    .is_open,
+                "Re-clicking search after Escape must re-open suggestions"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn shell_autocomplete_keyboard_navigation_auto_scrolls_long_list(cx: &mut TestAppContext) {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let _guard = rt.enter();
+
+        let (view, cx) = cx.add_window_view(GpuiShellRoot::new);
+        cx.simulate_window_resize(cx.window_handle(), size(px(900.0), px(560.0)));
+
+        view.update(cx, |shell, cx| {
+            let mut session = sample_session();
+            session.view.search.sync_schema(
+                (0..20).map(|i| (format!("field_{i:02}"), uwu_core_schema::FieldType::Text)),
+            );
+            shell.sessions_mut().push(session);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Open autocomplete with 20 keys (exceeds MAX_KEY_LIST_HEIGHT = 280px)
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+
+        view.read_with(cx, |shell, _cx| {
+            assert_eq!(shell.autocomplete_scroll_handle.offset().y, px(0.0));
+            assert_eq!(
+                shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .search
+                    .autocomplete
+                    .suggestions
+                    .len(),
+                20
+            );
+        });
+
+        // Press Down 15 times so selected_index moves well past the visible viewport
+        for _ in 0..15 {
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+        }
+
+        let scrolled_down_y = view.read_with(cx, |shell, _cx| {
+            assert_eq!(
+                shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .search
+                    .autocomplete
+                    .selected_index,
+                15
+            );
+            shell.autocomplete_scroll_handle.offset().y
+        });
+        assert!(
+            scrolled_down_y < px(0.0),
+            "Pressing Down past visible viewport must auto-scroll popup down, got offset y={scrolled_down_y:?}"
+        );
+
+        // Press Up 15 times back to index 0 — popup must scroll back up to top
+        for _ in 0..15 {
+            cx.simulate_keystrokes("up");
+            cx.run_until_parked();
+        }
+        let scrolled_up_y = view.read_with(cx, |shell, _cx| {
+            assert_eq!(
+                shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .search
+                    .autocomplete
+                    .selected_index,
+                0
+            );
+            shell.autocomplete_scroll_handle.offset().y
+        });
+        assert!(
+            scrolled_up_y > scrolled_down_y,
+            "Pressing Up back to top must auto-scroll popup up (was {scrolled_down_y:?}, now {scrolled_up_y:?})"
+        );
+    }
+
+    #[gpui::test]
+    fn app_settings_zoom_persists_immediately_and_restores_on_startup(cx: &mut TestAppContext) {
+        use clap::Parser;
+        use uwu_ui_core::cli::CliArgs;
+
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let _rt_guard = rt.enter();
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("uwulog_gpui_zoom_persist_{}", uuid::Uuid::new_v4()));
+        let settings_path = temp_dir.join("settings.json");
+
+        let mut initial_settings = uwu_core_workspace::AppSettings::default();
+        initial_settings.set_storage_path(&settings_path);
+        let empty_cli = CliArgs::try_parse_from(["uwu-gui"]).expect("empty cli");
+
+        let (view, cx_win) = cx.add_window_view(|window, cx| {
+            GpuiShellRoot::new_with_startup_and_settings(
+                empty_cli.clone(),
+                WorkspaceStore::default(),
+                initial_settings,
+                window,
+                cx,
+            )
+        });
+        cx_win.refresh().expect("initial refresh");
+
+        // Zoom in 3 times (1.0 -> 1.3) and verify immediate persistence to settings.json
+        cx_win.simulate_keystrokes("ctrl-= ctrl-= ctrl-=");
+        cx_win.refresh().expect("refresh after zoom in");
+
+        view.read_with(cx_win, |shell, _| {
+            assert!((shell.zoom_factor() - 1.3).abs() < 0.001);
+            assert_eq!(shell.app_settings().ui_zoom_factor, Some(1.3));
+        });
+
+        let reloaded = uwu_core_workspace::AppSettings::load_from_path(&settings_path);
+        assert_eq!(reloaded.ui_zoom_factor, Some(1.3));
+
+        // Open a fresh window simulating app restart and verify zoom + rem_size are restored
+        let (restarted_view, cx_restarted) = cx.add_window_view(|window, cx| {
+            GpuiShellRoot::new_with_startup_and_settings(
+                empty_cli,
+                WorkspaceStore::default(),
+                reloaded,
+                window,
+                cx,
+            )
+        });
+        cx_restarted.refresh().expect("refresh restarted window");
+
+        restarted_view.read_with(cx_restarted, |shell, _| {
+            assert!(
+                (shell.zoom_factor() - 1.3).abs() < 0.001,
+                "Restarted window must restore zoom_factor=1.3 from settings.json"
+            );
+        });
+
+        // Reset zoom (Ctrl+0) must clear the override from settings.json
+        cx_restarted.simulate_keystrokes("ctrl-0");
+        cx_restarted.refresh().expect("refresh after reset zoom");
+
+        let after_reset = uwu_core_workspace::AppSettings::load_from_path(&settings_path);
+        assert_eq!(after_reset.ui_zoom_factor, None);
+        assert_eq!(after_reset.effective_zoom_factor(), 1.0);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[gpui::test]
+    fn header_popovers_switch_cleanly_including_project_picker_to_history_when_zoomed(
+        cx: &mut TestAppContext,
+    ) {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let _rt_guard = rt.enter();
+        let (view, cx) = cx.add_window_view(GpuiShellRoot::new);
+        cx.simulate_window_resize(cx.window_handle(), size(px(1280.0), px(800.0)));
+
+        let ws = Workspace::new(
+            "popover-switch-test",
+            WorkspaceLocation::local("/tmp/popover-switch-test"),
+            SourceType::Process,
+        );
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::OpenWorkspace(Box::new(ws)), cx));
+        });
+        // Zoom in so header height exceeds 32px, verifying backdrop_top scales with ui_rem
+        cx.simulate_keystrokes("ctrl-= ctrl-= ctrl-= ctrl-=");
+        cx.refresh().expect("refresh zoomed shell");
+
+        // 1. Open ProjectPicker, then click History button on header
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::ToggleProjectPicker, cx));
+            assert!(shell.overlays().is_open(OverlayLayer::ProjectPicker));
+        });
+        cx.refresh().expect("refresh project picker");
+
+        let history_btn = cx
+            .debug_bounds("header-search-history-btn")
+            .expect("header-search-history-btn bounds");
+        // Click near the bottom of the zoomed button to verify backdrop doesn't swallow it
+        let click_pt = point(history_btn.center().x, history_btn.bottom() - px(2.0));
+        cx.simulate_mouse_down(click_pt, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(click_pt, MouseButton::Left, gpui::Modifiers::none());
+        cx.refresh().expect("refresh after clicking history button");
+
+        view.read_with(cx, |shell, _| {
+            assert!(
+                !shell.overlays().is_open(OverlayLayer::ProjectPicker),
+                "Clicking History must close ProjectPicker"
+            );
+            assert!(
+                shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .search
+                    .history
+                    .is_open,
+                "Clicking History while ProjectPicker is open must open History popup"
+            );
+        });
+
+        // 2. Opening MainMenu must close History popup
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::ToggleMainMenu, cx));
+        });
+        cx.refresh().expect("refresh main menu");
+        view.read_with(cx, |shell, _| {
+            assert!(shell.overlays().is_open(OverlayLayer::MainMenu));
+            assert!(
+                !shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .search
+                    .history
+                    .is_open,
+                "Opening MainMenu must close History popup"
+            );
+        });
+
+        // 3. Clicking History while MainMenu is open must close MainMenu and open History
+        cx.simulate_mouse_down(click_pt, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(click_pt, MouseButton::Left, gpui::Modifiers::none());
+        cx.refresh()
+            .expect("refresh after clicking history from main menu");
+        view.read_with(cx, |shell, _| {
+            assert!(!shell.overlays().is_open(OverlayLayer::MainMenu));
+            assert!(
+                shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .search
+                    .history
+                    .is_open
+            );
+        });
+
+        // 4. Open ProjectPicker, then focus Search -> must close ProjectPicker & open Autocomplete
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::ToggleProjectPicker, cx));
+            assert!(shell.overlays().is_open(OverlayLayer::ProjectPicker));
+            assert!(
+                !shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .search
+                    .history
+                    .is_open
+            );
+        });
+        cx.refresh()
+            .expect("refresh project picker before search focus");
+
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::FocusSearch, cx));
+        });
+        cx.refresh().expect("refresh after FocusSearch");
+        view.read_with(cx, |shell, _| {
+            assert!(!shell.overlays().is_open(OverlayLayer::ProjectPicker));
+            assert!(shell.search_focused);
+            assert!(
+                shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .search
+                    .autocomplete
+                    .is_open
+            );
+        });
+
+        // 5. Opening ColumnsModal must close Autocomplete & any transient popovers
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::OpenColumnsModal, cx));
+        });
+        cx.refresh().expect("refresh columns modal");
+        view.read_with(cx, |shell, _| {
+            assert!(shell.overlays().is_open(OverlayLayer::ColumnsModal));
+            assert!(
+                !shell
+                    .active_session()
+                    .expect("session")
+                    .view
+                    .search
+                    .autocomplete
+                    .is_open
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn detail_inspector_manual_text_selection_drag_shortcuts_and_context_menu(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::views::detail::fields::build_field_context_menu_items_with_selection;
+        use gpui::{Modifiers, MouseButton};
+
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let _rt_guard = rt.enter();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            window.resize(size(px(1200.0), px(800.0)));
+            GpuiShellRoot::new(window, cx)
+        });
+
+        let ws = Workspace::new(
+            "InspectorSelectWs",
+            WorkspaceLocation::local("/tmp/uwu-inspector-select"),
+            uwu_core_workspace::SourceType::Process,
+        );
+        let mut fields1 = uwu_core_schema::LogFields::new();
+        fields1.insert("timestamp", serde_json::json!("2026-12-14T16:40:00Z"));
+        fields1.insert(
+            "message",
+            serde_json::json!("line_one alpha_token\nline_two beta_token"),
+        );
+        fields1.insert("request_id", serde_json::json!("req-abc-999"));
+        fields1.insert(
+            "metadata.system.infra.cluster",
+            serde_json::json!("ap-southeast-cluster-k8s"),
+        );
+        let mut ev1 = uwu_core_schema::LogEvent::new(
+            "2026-12-14T16:40:00Z",
+            uwu_core_schema::LogColor::Default,
+            "line_one alpha_token\nline_two beta_token",
+            fields1,
+        );
+        ev1.id = 41;
+
+        let mut ev2 = uwu_core_schema::LogEvent::new(
+            "2026-12-14T16:41:00Z",
+            uwu_core_schema::LogColor::Default,
+            "second log message",
+            uwu_core_schema::LogFields::new(),
+        );
+        ev2.id = 42;
+
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::OpenWorkspace(Box::new(ws)), cx));
+            if let Some(session) = shell.active_session_mut() {
+                session.view.shared.inspector.width_ratio = 0.25;
+            }
+            assert!(shell.dispatch_action(AppAction::SelectLog(Some(Box::new(ev1))), cx));
+        });
+        cx.refresh().expect("render detail inspector");
+
+        // 1. Drag across Parsed Field value ("req-abc-999") -> Ctrl+C copies only selected substring
+        let key_bounds = view.read_with(cx, |shell, cx| {
+            shell
+                .detail_inspector
+                .read(cx)
+                .layout_bounds_for("detail-kv-key-request_id")
+                .expect("parsed field key layout bounds must be recorded after prepaint")
+        });
+        let val_bounds = view.read_with(cx, |shell, cx| {
+            shell
+                .detail_inspector
+                .read(cx)
+                .layout_bounds_for("detail-kv-val-request_id")
+                .expect("parsed field value layout bounds must be recorded after prepaint")
+        });
+        assert!(
+            (f32::from(val_bounds.top()) - f32::from(key_bounds.top())).abs() < 2.0,
+            "short kv field should stay on the same row: key={key_bounds:?}, val={val_bounds:?}"
+        );
+
+        let long_key_bounds = view.read_with(cx, |shell, cx| {
+            shell
+                .detail_inspector
+                .read(cx)
+                .layout_bounds_for("detail-kv-key-metadata.system.infra.cluster")
+                .expect("long parsed field key layout bounds")
+        });
+        let long_val_bounds = view.read_with(cx, |shell, cx| {
+            shell
+                .detail_inspector
+                .read(cx)
+                .layout_bounds_for("detail-kv-val-metadata.system.infra.cluster")
+                .expect("long parsed field value layout bounds")
+        });
+        assert!(
+            long_val_bounds.top() > long_key_bounds.top(),
+            "long kv field value must wrap onto the next row instead of squeezing beside the key: key={long_key_bounds:?}, val={long_val_bounds:?}"
+        );
+        assert!(
+            long_val_bounds.size.height < px(32.0),
+            "wrapped kv value should fit cleanly on a single full-width line: val={long_val_bounds:?}"
+        );
+        let start_pt = point(val_bounds.left() + px(2.0), val_bounds.center().y);
+        let end_pt = point(val_bounds.right() - px(2.0), val_bounds.center().y);
+
+        cx.simulate_mouse_down(start_pt, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end_pt, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(end_pt, MouseButton::Left, Modifiers::none());
+        cx.refresh().expect("refresh after parsed field drag");
+
+        let selected_kv = view.read_with(cx, |shell, cx| {
+            shell
+                .detail_inspector
+                .read(cx)
+                .selected_text()
+                .map(str::to_string)
+        });
+        let selected_kv =
+            selected_kv.expect("parsed field drag must produce a non-empty selection");
+        assert!(
+            "req-abc-999".contains(&selected_kv),
+            "selected_kv `{selected_kv}` must be a slice of `req-abc-999`"
+        );
+
+        // Ctrl+C must copy the manual inspector selection instead of the full log row
+        cx.simulate_keystrokes("ctrl-c");
+        let clip = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("clipboard should contain copied selection");
+        assert_eq!(clip, selected_kv);
+
+        // Context menu built with active selection includes "Copy selection"
+        let menu_items = build_field_context_menu_items_with_selection(
+            "request_id",
+            "req-abc-999",
+            Some(&selected_kv),
+        );
+        assert_eq!(menu_items[0].label, "Copy selection");
+        assert_eq!(
+            menu_items[0].copy_value.as_deref(),
+            Some(selected_kv.as_str())
+        );
+
+        // Right-clicking field preserves selection and attaches selected_text to OpenFieldContextMenu
+        cx.simulate_mouse_down(val_bounds.center(), MouseButton::Right, Modifiers::none());
+        cx.refresh().expect("refresh after field right-click");
+        view.read_with(cx, |shell, _| {
+            let menu = shell
+                .open_field_context_menu()
+                .expect("right-click must open field context menu");
+            assert_eq!(menu.selected_text.as_deref(), Some(selected_kv.as_str()));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.refresh().expect("dismiss field context menu");
+
+        // 2. Ctrl+A selects the entire active item ("req-abc-999")
+        cx.simulate_keystrokes("ctrl-a");
+        cx.refresh().expect("refresh after ctrl-a");
+        view.read_with(cx, |shell, cx| {
+            assert_eq!(
+                shell.detail_inspector.read(cx).selected_text(),
+                Some("req-abc-999")
+            );
+        });
+
+        // 3. Multiline drag inside Message box spans across lines
+        let msg_bounds = view.read_with(cx, |shell, cx| {
+            shell
+                .detail_inspector
+                .read(cx)
+                .layout_bounds_for("detail-inspector-msg-box")
+                .expect("message box layout bounds must be recorded")
+        });
+        let msg_start = point(msg_bounds.left() + px(2.0), msg_bounds.top() + px(4.0));
+        let msg_end = point(msg_bounds.right() - px(2.0), msg_bounds.bottom() - px(4.0));
+        cx.simulate_mouse_down(msg_start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(msg_end, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(msg_end, MouseButton::Left, Modifiers::none());
+        cx.refresh().expect("refresh after multiline message drag");
+
+        let selected_msg = view.read_with(cx, |shell, cx| {
+            shell
+                .detail_inspector
+                .read(cx)
+                .selected_text()
+                .map(str::to_string)
+        });
+        let selected_msg = selected_msg.expect("multiline drag must select text");
+        assert!(
+            selected_msg.contains('\n'),
+            "multiline drag in Message box should span newline, got: `{selected_msg}`"
+        );
+
+        // 4. Selecting a different log clears the previous inspector selection
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::SelectLog(Some(Box::new(ev2))), cx));
+        });
+        cx.refresh().expect("refresh after switching inspected log");
+        view.read_with(cx, |shell, cx| {
+            assert_eq!(shell.detail_inspector.read(cx).selected_text(), None);
+        });
     }
 }

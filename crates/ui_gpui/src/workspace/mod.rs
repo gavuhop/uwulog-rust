@@ -15,9 +15,7 @@ use crate::components::menu_popup::{
     render_main_menu_popup_interactive, MainMenuCallbacks, ThemeSubmenuPreviewState,
 };
 use crate::components::ui::{TextInputEntity, TextInputEvent, TextInputState};
-use crate::theme::{
-    active_gpui_theme, switch_gpui_theme, GlobalGpuiTheme, GpuiTheme, StyledTypography,
-};
+use crate::theme::{active_gpui_theme, switch_gpui_theme, GlobalGpuiTheme, GpuiTheme};
 use crate::views::detail::fields::{render_field_context_menu_interactive, OpenFieldContextMenu};
 use crate::views::detail::{
     DetailInspectorEvent, DetailInspectorView, DETAIL_MAX_WIDTH, DETAIL_MIN_WIDTH,
@@ -58,7 +56,7 @@ use gpui::{
     div, point, px, size, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollEvent, Size, Styled, Task,
-    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions,
+    Window,
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -70,8 +68,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc as tokio_mpsc;
 use uwu_core_keymap::{KeyAction, KeyContext, KeymapManager};
 use uwu_core_workspace::{
-    extract_project_name, EnvLoadStatus, RemoteConnectionOptions, SourceConfig, SourceType,
-    Workspace, WorkspaceLocation, WorkspaceSession, WorkspaceStore,
+    extract_project_name, AppSettings, EnvLoadStatus, RemoteConnectionOptions, SourceConfig,
+    SourceType, Workspace, WorkspaceLocation, WorkspaceSession, WorkspaceStore,
+    DEFAULT_UI_ZOOM_FACTOR,
 };
 use uwu_driver_transport::DockerTransport;
 use uwu_icons::IconName;
@@ -125,6 +124,7 @@ pub struct GpuiShellRoot {
     pub(super) column_resize_drag: Option<ColumnResizeDrag>,
     pub(super) detail_resize_drag: Option<(f32, f32)>,
     pub(super) header_drag_pointer_x: Option<f32>,
+    pub(super) header_drag_pointer_y: Option<f32>,
     pub(super) autoscroll: Option<(AutoScrollState, AutoScrollDirection)>,
     pub(super) autoscroll_pointer: Option<(f32, f32)>,
     pub(super) autoscroll_stepped_on_move: bool,
@@ -134,9 +134,11 @@ pub struct GpuiShellRoot {
     pub(super) search_input: TextInputState,
     pub(super) search_input_entity: Entity<TextInputEntity>,
     pub(crate) search_focused: bool,
+    pub(super) autocomplete_scroll_handle: gpui::ScrollHandle,
     pub(super) theme_menu_item_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(super) project_picker_input: Entity<TextInputEntity>,
     pub(super) project_picker_selected_index: usize,
+    pub(super) project_picker_show_selection: bool,
     pub(super) theme_preview: ThemeSubmenuPreviewState,
     pub(super) source_switcher_state: SwitcherContainersState,
     pub(super) devcontainer_probe_cache: LocalDevContainerProbeCache,
@@ -154,6 +156,7 @@ pub struct GpuiShellRoot {
     pub(super) remote_compat_dirty: bool,
     pub(super) remote_placement_compat: RemoteModalPlacement,
     pub(crate) workspace_store: WorkspaceStore,
+    pub(crate) app_settings: AppSettings,
     pub(super) platform: WindowControlsPlatform,
     pub(super) should_quit: bool,
     pub(super) render_count: u64,
@@ -221,8 +224,9 @@ impl GpuiShellRoot {
                 col_name,
                 width,
                 pointer_x,
+                pointer_y,
             } => {
-                this.begin_header_drag(col_name.clone(), *width, *pointer_x, cx);
+                this.begin_header_drag_at(col_name.clone(), *width, *pointer_x, *pointer_y, cx);
             }
             LogTableEvent::BeginColumnResize {
                 col_name,
@@ -308,8 +312,10 @@ impl GpuiShellRoot {
                     cx.notify();
                 }
                 TextInputEvent::Focused => {
-                    if shell.active_session().is_some() {
+                    if shell.active_session().is_some() && !shell.is_blocking_modal_open() {
+                        shell.dismiss_transient_popups(cx);
                         shell.search_focused = true;
+                        shell.refresh_search_autocomplete_for_active_session();
                         cx.notify();
                     }
                 }
@@ -320,10 +326,12 @@ impl GpuiShellRoot {
         let search_focus_handle = search_input_entity.read(cx).focus_handle(cx);
         cx.on_focus_in(&search_focus_handle, window, |shell, _window, cx| {
             if shell.active_session().is_some()
-                && shell.overlays.top().is_none()
+                && !shell.is_blocking_modal_open()
                 && !shell.search_focused
             {
+                shell.dismiss_transient_popups(cx);
                 shell.search_focused = true;
+                shell.refresh_search_autocomplete_for_active_session();
                 cx.notify();
             }
         })
@@ -343,13 +351,13 @@ impl GpuiShellRoot {
         let project_picker_input = cx.new(|cx| {
             TextInputEntity::new("project-picker-search-input", theme.clone(), cx)
                 .with_placeholder("Search projects...")
-                .with_leading_icon(IconName::MagnifyingGlass)
-                .with_bordered(true)
+                .with_bordered(false)
                 .with_width(Some(304.0))
         });
         cx.subscribe(&project_picker_input, |shell, _entity, event, cx| {
             if matches!(event, TextInputEvent::Changed(_)) {
                 shell.project_picker_selected_index = 0;
+                shell.project_picker_show_selection = false;
                 cx.notify();
             }
         })
@@ -375,6 +383,7 @@ impl GpuiShellRoot {
             column_resize_drag: None,
             detail_resize_drag: None,
             header_drag_pointer_x: None,
+            header_drag_pointer_y: None,
             autoscroll: None,
             autoscroll_pointer: None,
             autoscroll_stepped_on_move: false,
@@ -384,15 +393,17 @@ impl GpuiShellRoot {
             search_input: TextInputState::default(),
             search_input_entity,
             search_focused: false,
+            autocomplete_scroll_handle: gpui::ScrollHandle::new(),
             theme_menu_item_bounds: Rc::new(Cell::new(None)),
             project_picker_input,
             project_picker_selected_index: 0,
+            project_picker_show_selection: false,
             theme_preview: ThemeSubmenuPreviewState::default(),
             source_switcher_state: SwitcherContainersState::default(),
             devcontainer_probe_cache: LocalDevContainerProbeCache::default(),
             source_switcher_scan_task: None,
             last_viewport_width: 1280.0,
-            zoom_factor: 1.0,
+            zoom_factor: DEFAULT_UI_ZOOM_FACTOR,
             active_modal: None,
             _modal_subscription: None,
             keymap_modal_state_compat: None,
@@ -404,6 +415,7 @@ impl GpuiShellRoot {
             remote_compat_dirty: false,
             remote_placement_compat: RemoteModalPlacement::TopCenter,
             workspace_store: WorkspaceStore::default(),
+            app_settings: AppSettings::default(),
             platform: WindowControlsPlatform::current(),
             should_quit: false,
             render_count: 0,
@@ -439,6 +451,16 @@ impl GpuiShellRoot {
     #[inline]
     pub fn zoom_factor(&self) -> f32 {
         self.zoom_factor
+    }
+
+    #[inline]
+    pub fn app_settings(&self) -> &AppSettings {
+        &self.app_settings
+    }
+
+    #[inline]
+    pub fn app_settings_mut(&mut self) -> &mut AppSettings {
+        &mut self.app_settings
     }
 
     #[inline]
@@ -592,6 +614,18 @@ impl GpuiShellRoot {
     }
 
     #[inline]
+    pub(crate) fn header_drag_pointer_y(&self) -> Option<f32> {
+        self.header_drag_pointer_y
+    }
+
+    #[inline]
+    pub(crate) fn active_column_resize_col(&self) -> Option<&str> {
+        self.column_resize_drag
+            .as_ref()
+            .map(|d| d.col_name.as_str())
+    }
+
+    #[inline]
     pub(crate) fn autoscroll_state(&self) -> Option<(AutoScrollState, AutoScrollDirection)> {
         self.autoscroll
     }
@@ -710,6 +744,7 @@ impl Render for GpuiShellRoot {
         let weak_welcome = cx.entity().downgrade();
         let weak_body_click = cx.entity().downgrade();
         let weak_ac_select = cx.entity().downgrade();
+        let weak_ac_hover = cx.entity().downgrade();
         let weak_hist_select = cx.entity().downgrade();
         let weak_hist_clear = cx.entity().downgrade();
         let weak_popup_dismiss = cx.entity().downgrade();
@@ -732,11 +767,17 @@ impl Render for GpuiShellRoot {
                     shell.blur_search_in_window(Some(window), cx);
                 });
             })),
-            on_autocomplete_select: Some(Rc::new(move |idx, _item, _window, cx| {
+            on_autocomplete_select: Some(Rc::new(move |idx, _item, window, cx| {
                 let _ = weak_ac_select.update(cx, |shell, cx| {
-                    shell.apply_autocomplete_selection(idx, cx);
+                    shell.apply_autocomplete_selection_in_window(idx, Some(window), cx);
                 });
             })),
+            on_autocomplete_hover: Some(Rc::new(move |idx, _window, cx| {
+                let _ = weak_ac_hover.update(cx, |shell, cx| {
+                    shell.set_autocomplete_hovered_index(idx, cx);
+                });
+            })),
+            autocomplete_scroll_handle: Some(self.autocomplete_scroll_handle.clone()),
             on_history_select: Some(Rc::new(move |query, _window, cx| {
                 let _ = weak_hist_select.update(cx, |shell, cx| {
                     shell.apply_history_selection(query.clone(), cx);
@@ -838,8 +879,7 @@ impl Render for GpuiShellRoot {
                 }),
             )
             .size_full()
-            .font_ui()
-            .font_weight(gpui::FontWeight::NORMAL)
+            .font(crate::theme::ui_font())
             .child(render_shell_body_interactive(
                 self.platform,
                 is_maximized,

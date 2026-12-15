@@ -1,6 +1,6 @@
 //! Pure GPUI PopoverContainer primitive with viewport clamping.
 
-use crate::theme::GpuiTheme;
+use crate::theme::{ui_font, ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
     anchored, canvas, deferred, div, point, px, Anchor, AnyElement, App, Bounds,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, SharedString, Styled,
@@ -190,6 +190,9 @@ impl PopoverContainer {
             .rounded(px(8.0))
             .shadow_lg()
             .p(px(6.0))
+            .font(ui_font())
+            .text_ui()
+            .ui_label_line_height()
             .text_color(theme.text.primary)
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
@@ -222,14 +225,11 @@ impl PopoverContainer {
                     div()
                         .id(SharedString::from(format!("{}-backdrop", self.id)))
                         .absolute()
-                        .top(px(self.backdrop_top))
+                        .top(ui_rem(self.backdrop_top))
                         .left_0()
                         .right_0()
                         .bottom_0()
-                        .occlude()
-                        .on_scroll(|_, _, cx| {
-                            cx.stop_propagation();
-                        })
+                        .block_mouse_except_scroll()
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             dismiss_cb(window, cx);
                         }),

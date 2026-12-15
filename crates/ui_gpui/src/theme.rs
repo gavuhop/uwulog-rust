@@ -1,6 +1,10 @@
 //! Pure GPUI theme adapter & Zed-aligned typography primitives backed by `uwu_ui_core::theme`.
 
-use gpui::{relative, rems, FontFallbacks, Hsla, Rems, Rgba, SharedString, Styled};
+use gpui::{
+    relative, rems, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, Rems, Rgba,
+    SharedString, Styled,
+};
+use std::sync::Arc;
 use uwu_ui_core::theme::{self, Rgba8};
 
 /// GPUI-specialized theme where every token is pre-converted to [`gpui::Hsla`].
@@ -14,6 +18,38 @@ pub const BUFFER_FONT_FAMILY: &str = "Lilex";
 
 /// Alias for [`BUFFER_FONT_FAMILY`] preserved for call-site clarity.
 pub const MONO_FONT_FAMILY: &str = BUFFER_FONT_FAMILY;
+
+/// Zed-aligned UI OpenType font features (`calt = 0` disables contextual alternates/ligatures
+/// in UI chrome, matching Zed's `"ui_font_features": { "calt": false }`).
+#[inline]
+pub fn ui_font_features() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("calt".to_string(), 0)]))
+}
+
+/// Complete Zed-aligned UI [`gpui::Font`] (`IBM Plex Sans`, `calt: false`, OS platform fallbacks,
+/// `FontWeight::NORMAL`).
+#[inline]
+pub fn ui_font() -> Font {
+    Font {
+        family: SharedString::new_static(UI_FONT_FAMILY),
+        features: ui_font_features(),
+        fallbacks: None,
+        weight: FontWeight::NORMAL,
+        style: FontStyle::Normal,
+    }
+}
+
+/// Complete Zed-aligned buffer/log monospace [`gpui::Font`] (`Lilex` + monospace fallback stack).
+#[inline]
+pub fn buffer_font() -> Font {
+    Font {
+        family: SharedString::new_static(BUFFER_FONT_FAMILY),
+        features: FontFeatures::default(),
+        fallbacks: Some(mono_font_fallbacks()),
+        weight: FontWeight::NORMAL,
+        style: FontStyle::Normal,
+    }
+}
 
 /// Ordered cross-platform UI sans-serif fallback stack beneath bundled `IBM Plex Sans`.
 #[inline]
@@ -43,35 +79,48 @@ pub fn mono_font_fallbacks() -> FontFallbacks {
     ])
 }
 
-/// Primary unified UI & log font size (`14px` @ 1x).
+/// Large UI heading / modal title font size (`16px` @ 1x, `1.0rem`), matching Zed's `TextSize::Large`.
+pub const FONT_SIZE_LARGE: f32 = 16.0;
+
+/// Primary UI sans-serif font size (`14px` @ 1x, `0.875rem`), matching Zed's `TextSize::Default`.
 pub const FONT_SIZE_PRIMARY: f32 = 14.0;
 
-/// Secondary unified chrome & metadata font size (`12px` @ 1x).
+/// Monospace table/log buffer font size (`14px` @ 1x).
+pub const FONT_SIZE_BUFFER: f32 = 14.0;
+
+/// Secondary annotation / subtitle / hint font size (`12px` @ 1x, `0.75rem`), matching Zed's `TextSize::Small`.
 pub const FONT_SIZE_SECONDARY: f32 = 12.0;
 
-/// Two-tier unified text scale (`14px` Primary, `12px` Secondary) relative to `1rem = 16px * zoom`.
+/// Extra-small micro badge / caption font size (`10px` @ 1x, `0.625rem`), matching Zed's `TextSize::XSmall`.
+pub const FONT_SIZE_XSMALL: f32 = 10.0;
+
+/// Four-tier Zed-aligned UI text scale (`16px`, `14px`, `12px`, `10px`) + `14px` buffer monospace,
+/// relative to `1rem = 16px * zoom`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TextSize {
-    /// Primary heading / title size (`14px` @ 1x, distinguished by `FontWeight::SEMIBOLD`).
+    /// Large heading / modal title size (`16px` @ 1x, distinguished by size rather than bold weight).
     Large,
     /// Primary UI text (`14px` @ 1x).
     #[default]
     Default,
-    /// Secondary / compact UI controls & metadata (`12px` @ 1x).
+    /// Secondary annotations, subtitles, and hints (`12px` @ 1x).
     Small,
-    /// Secondary micro captions & hints (`12px` @ 1x, distinguished by `theme.text.muted`).
+    /// Extra-small micro captions & badges (`10px` @ 1x).
     XSmall,
     /// Log buffer & code monospace (`14px` @ 1x).
     Buffer,
 }
 
 impl TextSize {
-    /// Returns the exact logical pixel size at `1.0x` zoom (strictly 2 sizes: `14.0` or `12.0`).
+    /// Returns the exact logical pixel size at `1.0x` zoom (`16`, `14`, `12`, `10`, or `14` buffer).
     #[inline]
     pub const fn px_at_1x(self) -> f32 {
         match self {
-            Self::Large | Self::Default | Self::Buffer => FONT_SIZE_PRIMARY,
-            Self::Small | Self::XSmall => FONT_SIZE_SECONDARY,
+            Self::Large => FONT_SIZE_LARGE,
+            Self::Default => FONT_SIZE_PRIMARY,
+            Self::Small => FONT_SIZE_SECONDARY,
+            Self::XSmall => FONT_SIZE_XSMALL,
+            Self::Buffer => FONT_SIZE_BUFFER,
         }
     }
 
@@ -85,11 +134,13 @@ impl TextSize {
 /// Zed-style [`gpui::Styled`] extension methods for UI & buffer typography without clobbering
 /// `FontWeight` or `FontStyle`.
 pub trait StyledTypography: Styled + Sized {
-    /// Applies bundled `IBM Plex Sans` + cross-platform UI fallbacks.
+    /// Applies bundled `IBM Plex Sans` + `calt: false` + OS platform fallbacks without clobbering
+    /// `FontWeight` or `FontStyle`.
     #[inline]
     fn font_ui(mut self) -> Self {
         self.style().text.font_family = Some(SharedString::new_static(UI_FONT_FAMILY));
-        self.style().text.font_fallbacks = Some(ui_font_fallbacks());
+        self.style().text.font_features = Some(ui_font_features());
+        self.style().text.font_fallbacks = None;
         self
     }
 
@@ -131,11 +182,15 @@ pub trait StyledTypography: Styled + Sized {
         self.text_size(TextSize::Buffer.rems())
     }
 
-    /// Applies Zed's `LineHeightStyle::UiLabel` (`line_height: 1.0`) for sharp vertical centering
-    /// inside buttons, tabs, badges, and keycaps.
+    /// Applies a balanced UI label line height (`line_height: 1.45`) for clean vertical centering
+    /// inside buttons, tabs, badges, menu rows, and keycaps without clipping descenders (`g`, `p`, `y`).
+    ///
+    /// Both bundled fonts (`IBM Plex Sans` and `Lilex`) have `(hhea_asc - hhea_desc) / UPM = 1.30`,
+    /// and GPUI's `Style::overflow_mask` clips Y to `bounds` even for `overflow_x_hidden()`.
+    /// Using `1.45` guarantees `>= 1px` vertical clearance above/below glyph metrics.
     #[inline]
     fn ui_label_line_height(self) -> Self {
-        self.line_height(relative(1.0))
+        self.line_height(relative(1.45))
     }
 }
 
@@ -198,4 +253,42 @@ pub fn theme_from_cx(cx: &gpui::App) -> GpuiTheme {
     cx.try_global::<GlobalGpuiTheme>()
         .map(|g| g.0.clone())
         .unwrap_or_else(active_gpui_theme)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zed_four_tier_text_size_scale_matches_rem_spec() {
+        assert_eq!(TextSize::Large.px_at_1x(), 16.0);
+        assert_eq!(TextSize::Default.px_at_1x(), 14.0);
+        assert_eq!(TextSize::Small.px_at_1x(), 12.0);
+        assert_eq!(TextSize::XSmall.px_at_1x(), 10.0);
+        assert_eq!(TextSize::Buffer.px_at_1x(), 14.0);
+
+        assert_eq!(TextSize::Large.rems(), rems(1.0));
+        assert_eq!(TextSize::Default.rems(), rems(14.0 / 16.0));
+        assert_eq!(TextSize::Small.rems(), rems(0.75));
+        assert_eq!(TextSize::XSmall.rems(), rems(0.625));
+        assert_eq!(TextSize::Buffer.rems(), rems(14.0 / 16.0));
+    }
+
+    #[test]
+    fn ui_font_matches_zed_defaults() {
+        let font = ui_font();
+        assert_eq!(font.family.as_ref(), UI_FONT_FAMILY);
+        assert_eq!(font.weight, FontWeight::NORMAL);
+        assert_eq!(font.style, FontStyle::Normal);
+        assert!(font.fallbacks.is_none());
+        assert_eq!(font.features.0.as_slice(), &[("calt".to_string(), 0)]);
+    }
+
+    #[test]
+    fn buffer_font_uses_lilex_with_mono_fallbacks() {
+        let font = buffer_font();
+        assert_eq!(font.family.as_ref(), BUFFER_FONT_FAMILY);
+        assert_eq!(font.weight, FontWeight::NORMAL);
+        assert!(font.fallbacks.is_some());
+    }
 }

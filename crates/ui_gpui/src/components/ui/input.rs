@@ -1,13 +1,13 @@
 //! Pure GPUI TextInput primitive with UTF-8/IME-safe editing & Filter DSL syntax highlighting.
 
 use crate::theme::{
-    mono_font_fallbacks, ui_font_fallbacks, ui_rem, GlobalGpuiTheme, GpuiTheme, StyledTypography,
-    BUFFER_FONT_FAMILY, FONT_SIZE_PRIMARY, UI_FONT_FAMILY,
+    buffer_font, ui_font, ui_rem, GlobalGpuiTheme, GpuiTheme, StyledTypography, FONT_SIZE_BUFFER,
+    FONT_SIZE_PRIMARY,
 };
 use gpui::{
     canvas, div, fill, point, px, relative, size, transparent_black, AnyElement, App, Bounds,
     ClickEvent, ClipboardItem, ContentMask, Context, Element, ElementId, ElementInputHandler,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ShapedLine, SharedString,
     StatefulInteractiveElement, Style, Styled, TextAlign, TextRun, UTF16Selection, Window,
@@ -890,17 +890,9 @@ fn build_text_runs(
         return Vec::new();
     }
     let font = if monospace || dsl_highlighted {
-        Font {
-            family: SharedString::new_static(BUFFER_FONT_FAMILY),
-            fallbacks: Some(mono_font_fallbacks()),
-            ..Font::default()
-        }
+        buffer_font()
     } else {
-        Font {
-            family: SharedString::new_static(UI_FONT_FAMILY),
-            fallbacks: Some(ui_font_fallbacks()),
-            ..Font::default()
-        }
+        ui_font()
     };
 
     if is_placeholder {
@@ -1014,7 +1006,12 @@ impl Element for TextInputLineElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let font_size = window.rem_size() * (FONT_SIZE_PRIMARY / 16.0);
+        let base_px = if self.monospace || self.dsl_highlighted {
+            FONT_SIZE_BUFFER
+        } else {
+            FONT_SIZE_PRIMARY
+        };
+        let font_size = window.rem_size() * (base_px / 16.0);
         let line_height = (font_size * 1.35).round();
         let mut style = Style::default();
         style.size.width = relative(1.0).into();
@@ -1031,7 +1028,12 @@ impl Element for TextInputLineElement {
         window: &mut Window,
         _cx: &mut App,
     ) -> Self::PrepaintState {
-        let font_size = window.rem_size() * (FONT_SIZE_PRIMARY / 16.0);
+        let base_px = if self.monospace || self.dsl_highlighted {
+            FONT_SIZE_BUFFER
+        } else {
+            FONT_SIZE_PRIMARY
+        };
+        let font_size = window.rem_size() * (base_px / 16.0);
         let line_height = (font_size * 1.35).round();
         let runs = build_text_runs(
             &self.display_text,
@@ -1234,9 +1236,7 @@ impl TextInput {
 
     /// Renders this input primitive strictly using [`GpuiTheme`] tokens.
     pub fn render(self, state: &TextInputState, focused: bool, theme: &GpuiTheme) -> AnyElement {
-        let border_color = if focused {
-            theme.borders.border_focused
-        } else if self.bordered {
+        let border_color = if self.bordered {
             theme.borders.border_subtle
         } else {
             transparent_black()
@@ -1448,6 +1448,10 @@ pub struct TextInputEntity {
     metrics: Rc<RefCell<Option<PaintedLineMetrics>>>,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     is_selecting: bool,
+    blink_visible: bool,
+    blink_epoch: usize,
+    was_focused: bool,
+    _blink_task: Option<gpui::Task<()>>,
 }
 
 impl EventEmitter<TextInputEvent> for TextInputEntity {}
@@ -1470,7 +1474,41 @@ impl TextInputEntity {
             metrics: Rc::new(RefCell::new(None)),
             bounds: Rc::new(Cell::new(None)),
             is_selecting: false,
+            blink_visible: true,
+            blink_epoch: 0,
+            was_focused: false,
+            _blink_task: None,
         }
+    }
+
+    fn reset_blink(&mut self, cx: &mut Context<Self>) {
+        self.blink_visible = true;
+        self.blink_epoch = self.blink_epoch.wrapping_add(1);
+        let epoch = self.blink_epoch;
+        self._blink_task = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(530))
+                .await;
+            let keep_going = this
+                .update(cx, |input, cx| {
+                    if input.blink_epoch != epoch || !input.was_focused {
+                        return false;
+                    }
+                    input.blink_visible = !input.blink_visible;
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !keep_going {
+                break;
+            }
+        }));
+    }
+
+    fn stop_blink(&mut self) {
+        self.blink_visible = true;
+        self.blink_epoch = self.blink_epoch.wrapping_add(1);
+        self._blink_task = None;
     }
 
     pub fn with_placeholder(mut self, hint: impl Into<SharedString>) -> Self {
@@ -1601,6 +1639,8 @@ impl TextInputEntity {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
+        self.was_focused = true;
+        self.reset_blink(cx);
         cx.emit(TextInputEvent::Focused);
         cx.stop_propagation();
 
@@ -1711,11 +1751,13 @@ impl TextInputEntity {
         }
 
         if text_modified {
+            self.reset_blink(cx);
             cx.emit(TextInputEvent::Changed(self.state.text().to_string()));
             window.notify_text_input_changed(&self.focus_handle);
             cx.notify();
             cx.stop_propagation();
         } else if cursor_moved {
+            self.reset_blink(cx);
             window.notify_text_selection_changed(&self.focus_handle);
             cx.notify();
             cx.stop_propagation();
@@ -1804,6 +1846,7 @@ impl EntityInputHandler for TextInputEntity {
         let sanitized = sanitize_single_line_text(text);
         let utf8_range = range_utf16.as_ref().map(|r| self.state.range_from_utf16(r));
         self.state.replace_range_utf8(utf8_range, &sanitized);
+        self.reset_blink(cx);
         cx.emit(TextInputEvent::Changed(self.state.text().to_string()));
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -1821,6 +1864,7 @@ impl EntityInputHandler for TextInputEntity {
         let utf8_range = range_utf16.as_ref().map(|r| self.state.range_from_utf16(r));
         self.state
             .replace_and_mark_range_utf8(utf8_range, &sanitized, new_selected_range);
+        self.reset_blink(cx);
         cx.emit(TextInputEvent::Changed(self.state.text().to_string()));
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -1909,9 +1953,15 @@ impl Render for TextInputEntity {
             .map(|g| g.0.clone())
             .unwrap_or_else(|| self.theme.clone());
         let focused = self.focus_handle.is_focused(window);
-        let border_color = if focused {
-            theme.borders.border_focused
-        } else if self.bordered {
+        if focused && !self.was_focused {
+            self.was_focused = true;
+            self.reset_blink(cx);
+        } else if !focused && self.was_focused {
+            self.was_focused = false;
+            self.stop_blink();
+        }
+        let show_caret = focused && self.blink_visible;
+        let border_color = if self.bordered {
             theme.borders.border_subtle
         } else {
             transparent_black()
@@ -1991,7 +2041,7 @@ impl Render for TextInputEntity {
                 self.monospace || self.dsl_highlighted,
                 None,
                 None,
-                if focused { Some(0) } else { None },
+                if show_caret { Some(0) } else { None },
                 0.0,
                 theme,
                 Some(Rc::clone(&self.metrics)),
@@ -2014,7 +2064,7 @@ impl Render for TextInputEntity {
             } else {
                 None
             };
-            let caret_pos = if focused && selection.is_none() {
+            let caret_pos = if show_caret && selection.is_none() {
                 Some(self.raw_byte_to_display_byte(self.state.cursor()))
             } else {
                 None
@@ -2043,7 +2093,7 @@ impl Render for TextInputEntity {
             } else {
                 None
             };
-            let caret_pos = if focused && selection.is_none() {
+            let caret_pos = if show_caret && selection.is_none() {
                 Some(self.state.cursor())
             } else {
                 None

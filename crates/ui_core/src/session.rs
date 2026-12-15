@@ -26,7 +26,8 @@ pub struct GuiSession {
 
 impl GuiSession {
     pub fn new(session: WorkspaceSession) -> Self {
-        let view = GuiViewState::with_schema(session.engine.get_schema_map());
+        let mut view = GuiViewState::with_schema(session.engine.get_schema_map());
+        view.search.last_synced_schema_version = session.engine.get_schema_version();
         Self {
             session,
             view,
@@ -95,7 +96,8 @@ impl GuiSession {
         let new_logs_arrived = total_processed != prev_processed
             && now.duration_since(self.view.search.last_search_time) > Duration::from_millis(150);
 
-        if self.should_stream_filtered() && new_logs_arrived && !query_changed {
+        let is_filtering = !self.view.search.query.trim().is_empty();
+        if (self.should_stream_filtered() || is_filtering) && new_logs_arrived && !query_changed {
             let (new_matched_count, new_matching_logs) = self
                 .session
                 .engine
@@ -195,13 +197,14 @@ impl GuiSession {
         logs: Vec<LogEvent>,
         total_processed: u64,
     ) {
-        if matched > 0 && self.should_stream_filtered() {
-            self.sync_discovered_fields(&logs);
-            let limit = self.session.display_limit();
-            let main = self.view.main_tab_mut();
-            let is_auto_scroll = main.stream.is_auto_scroll;
-            let added = main.stream.append_logs(logs, limit);
-            main.add_matched(if is_auto_scroll { matched } else { added });
+        if matched > 0 {
+            if self.should_stream_filtered() {
+                self.sync_discovered_fields(&logs);
+                let limit = self.session.display_limit();
+                let main = self.view.main_tab_mut();
+                main.stream.append_logs(logs, limit);
+            }
+            self.view.main_tab_mut().add_matched(matched);
         }
         self.view
             .main_tab_mut()

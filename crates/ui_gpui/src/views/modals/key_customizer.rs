@@ -351,7 +351,7 @@ pub fn render_key_customizer_popup_interactive(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(ui_rem(12.0))
+                        .text_size(ui_rem(14.0))
                         .text_color(theme.text.primary)
                         .child("Edit Keystroke"),
                 )
@@ -453,7 +453,7 @@ pub fn render_key_customizer_popup_interactive(
         .gap(px(6.0))
         .child(
             div()
-                .text_size(ui_rem(12.0))
+                .text_size(ui_rem(14.0))
                 .text_color(theme.text.primary)
                 .child("Edit Context"),
         )
