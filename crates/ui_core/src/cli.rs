@@ -55,18 +55,13 @@ pub struct CliArgs {
     )]
     pub query: Option<String>,
 
-    /// Số dòng log hiển thị tối đa trong viewport
-    #[arg(short = 'n', long = "limit", default_value_t = 5000)]
-    pub display_limit: usize,
+    /// Số dòng log hiển thị tối đa trong viewport (mặc định: theo workspace hoặc 5000)
+    #[arg(short = 'n', long = "limit")]
+    pub display_limit: Option<usize>,
 
-    /// Dung lượng bộ đệm RingBuffer (số dòng log tối đa trong RAM)
-    #[arg(
-        short = 'C',
-        long = "capacity",
-        visible_alias = "cap",
-        default_value_t = 500_000
-    )]
-    pub capacity: usize,
+    /// Dung lượng bộ đệm RingBuffer (số dòng log tối đa trong RAM; mặc định: theo workspace hoặc 500000)
+    #[arg(short = 'C', long = "capacity", visible_alias = "cap")]
+    pub capacity: Option<usize>,
 
     /// Command arguments truyền sau `--` (ví dụ: `uwu-gui -- cargo run --bin server`)
     #[arg(last = true)]

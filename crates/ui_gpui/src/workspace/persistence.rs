@@ -72,9 +72,17 @@ impl GpuiShellRoot {
         });
 
         let saved_id = saved_ws.map(|ws| ws.id);
+        let effective_capacity = cli
+            .capacity
+            .or_else(|| saved_ws.map(|ws| ws.capacity))
+            .unwrap_or(uwu_core_workspace::DEFAULT_RING_BUFFER_CAPACITY);
+        let effective_display_limit = cli
+            .display_limit
+            .or_else(|| saved_ws.map(|ws| ws.display_limit))
+            .unwrap_or(uwu_core_workspace::DEFAULT_DISPLAY_LIMIT);
 
         let initial_session = if let (Some(ws), false) = (saved_ws, has_custom_source) {
-            WorkspaceSession::from_workspace(ws, cli.capacity, cli.display_limit)
+            WorkspaceSession::from_workspace(ws, effective_capacity, effective_display_limit)
         } else {
             let project_name = saved_ws.map(|ws| ws.name.clone()).unwrap_or_else(|| {
                 let dir = location.working_dir();
@@ -90,8 +98,8 @@ impl GpuiShellRoot {
                 command_str: cmd,
                 file_path: file,
                 working_dir: location.working_dir().to_string(),
-                capacity: cli.capacity,
-                display_limit: cli.display_limit,
+                capacity: effective_capacity,
+                display_limit: effective_display_limit,
             };
 
             let mut s = WorkspaceSession::new(project_name, location, source_config);
@@ -319,11 +327,7 @@ impl GpuiShellRoot {
         let inherited_settings = self.app_settings.clone();
         let inherited_zoom = self.zoom_factor;
         let prebuilt_session = tokio::runtime::Handle::try_current().ok().map(|rt| {
-            let mut gui_session = GuiSession::from_workspace(
-                &ws,
-                DEFAULT_WORKSPACE_CAPACITY,
-                DEFAULT_WORKSPACE_DISPLAY_LIMIT,
-            );
+            let mut gui_session = GuiSession::from_workspace(&ws, ws.capacity, ws.display_limit);
             if let Some(prefs) = inherited_store.get_viewer_prefs(&gui_session.viewer_key()) {
                 gui_session.apply_viewer_prefs(prefs);
             }
@@ -459,8 +463,11 @@ impl GpuiShellRoot {
                                 || s.session.location.is_same_docker_project(&ws.location)
                         })
                     {
-                        let mut gui_session =
-                            GuiSession::from_workspace(&ws, cli.capacity, cli.display_limit);
+                        let mut gui_session = GuiSession::from_workspace(
+                            &ws,
+                            cli.capacity.unwrap_or(ws.capacity),
+                            cli.display_limit.unwrap_or(ws.display_limit),
+                        );
                         if let Some(prefs) = store.get_viewer_prefs(&gui_session.viewer_key()) {
                             gui_session.apply_viewer_prefs(prefs);
                         }

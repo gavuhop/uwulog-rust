@@ -412,11 +412,8 @@ impl GpuiShellRoot {
                         self.sessions.insert(0, existing);
                     }
                 } else {
-                    let mut gui_session = GuiSession::from_workspace(
-                        &ws,
-                        DEFAULT_WORKSPACE_CAPACITY,
-                        DEFAULT_WORKSPACE_DISPLAY_LIMIT,
-                    );
+                    let mut gui_session =
+                        GuiSession::from_workspace(&ws, ws.capacity, ws.display_limit);
                     if let Some(prefs) = self
                         .workspace_store
                         .get_viewer_prefs(&gui_session.viewer_key())
@@ -1372,11 +1369,8 @@ impl GpuiShellRoot {
                 if let Some(pos) = existing_pos {
                     self.switch_active_session(pos, cx);
                 } else {
-                    let mut gui_session = GuiSession::from_workspace(
-                        &ws,
-                        DEFAULT_WORKSPACE_CAPACITY,
-                        DEFAULT_WORKSPACE_DISPLAY_LIMIT,
-                    );
+                    let mut gui_session =
+                        GuiSession::from_workspace(&ws, ws.capacity, ws.display_limit);
                     if let Some(prefs) = self
                         .workspace_store
                         .get_viewer_prefs(&gui_session.viewer_key())

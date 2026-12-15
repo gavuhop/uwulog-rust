@@ -215,6 +215,11 @@ pub struct SavedColumnConfig {
     pub default_role: Option<String>,
 }
 
+/// Dung lượng bộ đệm RingBuffer mặc định cho mỗi workspace (số dòng log tối đa trong RAM).
+pub const DEFAULT_RING_BUFFER_CAPACITY: usize = 500_000;
+/// Số dòng log hiển thị tối đa mặc định trong viewport cho mỗi workspace.
+pub const DEFAULT_DISPLAY_LIMIT: usize = 5_000;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Workspace {
     pub id: Uuid,
@@ -226,6 +231,8 @@ pub struct Workspace {
     pub last_opened: DateTime<Utc>,
     #[serde(default)]
     pub env_vars: HashMap<String, String>,
+    pub capacity: usize,
+    pub display_limit: usize,
 }
 
 impl Workspace {
@@ -244,6 +251,8 @@ impl Workspace {
             file_path: String::new(),
             last_opened: Utc::now(),
             env_vars: HashMap::new(),
+            capacity: DEFAULT_RING_BUFFER_CAPACITY,
+            display_limit: DEFAULT_DISPLAY_LIMIT,
         }
     }
 

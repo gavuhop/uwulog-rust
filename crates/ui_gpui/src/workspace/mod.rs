@@ -82,10 +82,6 @@ use uwu_ui_core::state::{
 
 /// Maximum number of queued background events drained per frame tick to preserve < 16.6ms UI responsiveness.
 const MAX_EVENTS_PER_DRAIN: usize = 4096;
-/// Default Arrow in-memory ring capacity when opening a workspace from Welcome view.
-const DEFAULT_WORKSPACE_CAPACITY: usize = 100_000;
-/// Default display window size when opening a workspace from Welcome view.
-const DEFAULT_WORKSPACE_DISPLAY_LIMIT: usize = 50_000;
 /// Tick interval for the active-work-gated reactive session pump (exits immediately when idle).
 const SESSION_PUMP_INTERVAL: Duration = Duration::from_millis(33);
 

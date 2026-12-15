@@ -19,7 +19,7 @@ pub use store::WorkspaceStore;
 pub use uwu_icons::IconName;
 pub use workspace::{
     clean_path, extract_project_name, normalize_workdir, sanitize_project_name, SavedColumnConfig,
-    ViewerPrefs, Workspace, WorkspaceLocation,
+    ViewerPrefs, Workspace, WorkspaceLocation, DEFAULT_DISPLAY_LIMIT, DEFAULT_RING_BUFFER_CAPACITY,
 };
 
 #[cfg(test)]
@@ -549,5 +549,52 @@ mod tests {
         assert_eq!(restored.source_config.command_str, "go run .");
         assert!(restored.is_following_container_logs());
         assert_eq!(restored.source_config.source_type, SourceType::Process);
+    }
+
+    #[tokio::test]
+    async fn test_workspace_capacity_and_display_limit_serde_and_session_roundtrip() {
+        let default_ws = Workspace::new(
+            "default-app",
+            WorkspaceLocation::local("/tmp/default-app"),
+            SourceType::Process,
+        );
+        assert_eq!(default_ws.capacity, DEFAULT_RING_BUFFER_CAPACITY);
+        assert_eq!(default_ws.display_limit, DEFAULT_DISPLAY_LIMIT);
+
+        let default_cfg = SourceConfig::default();
+        assert_eq!(default_cfg.capacity, DEFAULT_RING_BUFFER_CAPACITY);
+        assert_eq!(default_cfg.display_limit, DEFAULT_DISPLAY_LIMIT);
+
+        let mut custom_ws = default_ws.clone();
+        custom_ws.capacity = 250_000;
+        custom_ws.display_limit = 12_500;
+
+        let json = serde_json::to_string(&custom_ws).unwrap();
+        let decoded: Workspace = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.capacity, 250_000);
+        assert_eq!(decoded.display_limit, 12_500);
+
+        // Session round-trip preserves custom capacity & display_limit
+        let session = WorkspaceSession::from_workspace(
+            &custom_ws,
+            custom_ws.capacity,
+            custom_ws.display_limit,
+        );
+        assert_eq!(session.capacity(), 250_000);
+        assert_eq!(session.display_limit(), 12_500);
+        assert_eq!(session.engine.max_capacity(), 250_000);
+
+        let persisted = session.to_workspace();
+        assert_eq!(persisted.capacity, 250_000);
+        assert_eq!(persisted.display_limit, 12_500);
+
+        // Zero limits are guarded against panic / empty viewport
+        let zero_session = WorkspaceSession::from_workspace(&custom_ws, 0, 0);
+        assert_eq!(zero_session.capacity(), DEFAULT_RING_BUFFER_CAPACITY);
+        assert_eq!(zero_session.display_limit(), DEFAULT_DISPLAY_LIMIT);
+        assert_eq!(
+            zero_session.engine.max_capacity(),
+            DEFAULT_RING_BUFFER_CAPACITY
+        );
     }
 }

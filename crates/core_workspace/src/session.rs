@@ -40,8 +40,8 @@ impl Default for SourceConfig {
             command_str: String::new(),
             file_path: String::new(),
             working_dir: String::new(),
-            capacity: 5_000_000,
-            display_limit: 5_000,
+            capacity: crate::DEFAULT_RING_BUFFER_CAPACITY,
+            display_limit: crate::DEFAULT_DISPLAY_LIMIT,
         }
     }
 }
@@ -89,8 +89,14 @@ impl WorkspaceSession {
         id: Uuid,
         name: impl Into<String>,
         location: WorkspaceLocation,
-        source_config: SourceConfig,
+        mut source_config: SourceConfig,
     ) -> Self {
+        if source_config.capacity == 0 {
+            source_config.capacity = crate::DEFAULT_RING_BUFFER_CAPACITY;
+        }
+        if source_config.display_limit == 0 {
+            source_config.display_limit = crate::DEFAULT_DISPLAY_LIMIT;
+        }
         let engine = Arc::new(SystemEngine::new_with_session_id(
             source_config.capacity,
             id,
@@ -184,6 +190,8 @@ impl WorkspaceSession {
 
         ws.command_str = self.source_config.command_str.clone();
         ws.file_path = self.source_config.file_path.clone();
+        ws.capacity = self.source_config.capacity;
+        ws.display_limit = self.source_config.display_limit;
 
         ws
     }

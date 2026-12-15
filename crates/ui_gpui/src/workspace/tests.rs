@@ -3056,8 +3056,8 @@ mod suite {
             // Add an ephemeral container log tab that must be excluded from persisted open_workspace_ids
             shell.sessions.push(GuiSession::from_workspace(
                 &ephemeral,
-                DEFAULT_WORKSPACE_CAPACITY,
-                DEFAULT_WORKSPACE_DISPLAY_LIMIT,
+                ephemeral.capacity,
+                ephemeral.display_limit,
             ));
             // Attach an in-flight SSH task that must be cancelled on QuitApp
             assert!(shell.dispatch_action(AppAction::OpenRemoteServersModal, cx));
@@ -4579,5 +4579,129 @@ mod suite {
         view.read_with(cx, |shell, cx| {
             assert_eq!(shell.detail_inspector.read(cx).selected_text(), None);
         });
+    }
+
+    #[gpui::test]
+    fn workspace_capacity_and_display_limit_precedence_and_persistence(cx: &mut TestAppContext) {
+        use clap::Parser;
+        use uwu_core_workspace::{DEFAULT_DISPLAY_LIMIT, DEFAULT_RING_BUFFER_CAPACITY};
+        use uwu_ui_core::cli::CliArgs;
+
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let _rt_guard = rt.enter();
+
+        let unique = uuid::Uuid::new_v4();
+        let dir1 = std::env::temp_dir().join(format!("uwu-ws-limits-{unique}-1"));
+        let dir2 = std::env::temp_dir().join(format!("uwu-ws-limits-{unique}-2"));
+        std::fs::create_dir_all(&dir1).expect("create tempdir 1");
+        std::fs::create_dir_all(&dir2).expect("create tempdir 2");
+        let dir1_str = dir1.to_string_lossy().to_string();
+        let dir2_str = dir2.to_string_lossy().to_string();
+
+        // 1. CLI precedence: explicit CLI flag > saved workspace > SSOT default
+        let mut store = WorkspaceStore::default();
+        let mut saved_ws = Workspace::new(
+            "metrics-api",
+            WorkspaceLocation::local(&dir1_str),
+            SourceType::Process,
+        );
+        saved_ws.command_str = "cargo run".to_string();
+        saved_ws.capacity = 320_000;
+        saved_ws.display_limit = 9_000;
+        let saved_id = saved_ws.id;
+        store.add_or_update(saved_ws.clone());
+
+        // 1a. No CLI flags -> inherits saved workspace limits
+        let cli_saved =
+            CliArgs::try_parse_from(["uwu-gui", "--workspace-id", &saved_id.to_string()])
+                .expect("parse --workspace-id");
+        let (sess_saved, _, _) = GpuiShellRoot::build_initial_session(&cli_saved, &store);
+        assert_eq!(sess_saved.session.capacity(), 320_000);
+        assert_eq!(sess_saved.session.display_limit(), 9_000);
+
+        // 1b. Explicit CLI -C / -n overrides saved workspace limits
+        let cli_override = CliArgs::try_parse_from([
+            "uwu-gui",
+            "--workspace-id",
+            &saved_id.to_string(),
+            "-C",
+            "750000",
+            "-n",
+            "15000",
+        ])
+        .expect("parse override flags");
+        let (sess_override, _, _) = GpuiShellRoot::build_initial_session(&cli_override, &store);
+        assert_eq!(sess_override.session.capacity(), 750_000);
+        assert_eq!(sess_override.session.display_limit(), 15_000);
+
+        // 1c. New unknown workspace without CLI flags -> SSOT defaults
+        let cli_new = CliArgs::try_parse_from(["uwu-gui", "--dir", "/tmp/brand-new-ws"])
+            .expect("parse --dir");
+        let (sess_new, _, _) = GpuiShellRoot::build_initial_session(&cli_new, &store);
+        assert_eq!(sess_new.session.capacity(), DEFAULT_RING_BUFFER_CAPACITY);
+        assert_eq!(sess_new.session.display_limit(), DEFAULT_DISPLAY_LIMIT);
+
+        // 2. Startup open_workspace_ids restore preserves per-workspace limits
+        let mut ws2 = Workspace::new(
+            "worker-svc",
+            WorkspaceLocation::local(&dir2_str),
+            SourceType::Process,
+        );
+        ws2.capacity = 800_000;
+        ws2.display_limit = 20_000;
+        store.add_or_update(ws2.clone());
+        store.open_workspace_ids = vec![saved_id, ws2.id];
+        store.active_workspace_id = Some(saved_id);
+
+        let empty_cli = CliArgs::try_parse_from(["uwu-gui"]).expect("empty cli");
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            GpuiShellRoot::new_with_startup(empty_cli, store, window, cx)
+        });
+
+        view.read_with(cx, |shell, _cx| {
+            assert_eq!(shell.sessions.len(), 2);
+            assert_eq!(shell.sessions[0].session.id, saved_id);
+            assert_eq!(shell.sessions[0].session.capacity(), 320_000);
+            assert_eq!(shell.sessions[0].session.display_limit(), 9_000);
+            assert_eq!(shell.sessions[1].session.id, ws2.id);
+            assert_eq!(shell.sessions[1].session.capacity(), 800_000);
+            assert_eq!(shell.sessions[1].session.display_limit(), 20_000);
+        });
+
+        // 3. Applying updated Launch config persists limits to WorkspaceStore,
+        //    and reopening that workspace restores the persisted limits.
+        view.update(cx, |shell, cx| {
+            let mut draft = shell
+                .active_session()
+                .expect("active")
+                .session
+                .source_config
+                .clone();
+            draft.capacity = 410_000;
+            draft.display_limit = 7_500;
+            assert!(shell.apply_launch_config(draft, None, cx));
+
+            let stored = shell
+                .workspace_store
+                .recent_workspaces
+                .iter()
+                .find(|w| w.id == saved_id)
+                .expect("persisted workspace")
+                .clone();
+            assert_eq!(stored.capacity, 410_000);
+            assert_eq!(stored.display_limit, 7_500);
+
+            // Close tab and reopen from WorkspaceStore via OpenWorkspace
+            assert!(shell.close_session_at(0, cx));
+            assert!(shell.dispatch_action(AppAction::OpenWorkspace(Box::new(stored)), cx));
+            let reopened = shell.active_session().expect("reopened session");
+            assert_eq!(reopened.session.id, saved_id);
+            assert_eq!(reopened.session.capacity(), 410_000);
+            assert_eq!(reopened.session.display_limit(), 7_500);
+            assert_eq!(reopened.session.engine.max_capacity(), 410_000);
+        });
+
+        let _ = std::fs::remove_dir_all(&dir1);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }
