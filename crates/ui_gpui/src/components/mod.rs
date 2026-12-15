@@ -13,7 +13,4 @@ pub use history_popup::{
     render_history_popup, render_history_popup_interactive, HistoryClearCallback,
     HistoryDismissCallback, HistoryPopupModel, HistorySelectCallback,
 };
-pub use menu_popup::{
-    build_main_menu_items, render_main_menu_popup, render_main_menu_popup_interactive,
-    MainMenuCallbacks, MenuActionItem, ThemeSubmenuPreviewState,
-};
+pub use menu_popup::{build_main_menu_items, MenuActionItem, ThemeSubmenuPreviewState};

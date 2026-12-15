@@ -126,26 +126,6 @@ fn render_environment_status_with_drag_tracker(
     }
 }
 
-/// Renders the pure GPUI header toolbar (Columns toggle, Launch settings, Start/Stop/Restart source,
-/// Live/Paused latch toggle, and environment status indicator).
-pub fn render_toolbar(
-    session: &GuiSession,
-    is_columns_open: bool,
-    theme: &GpuiTheme,
-) -> AnyElement {
-    render_toolbar_interactive(session, is_columns_open, theme, None)
-}
-
-/// Renders the interactive pure GPUI header toolbar wired to `on_action`.
-pub fn render_toolbar_interactive(
-    session: &GuiSession,
-    is_columns_open: bool,
-    theme: &GpuiTheme,
-    on_action: Option<ToolbarActionCallback>,
-) -> AnyElement {
-    render_toolbar_with_drag_tracker(session, is_columns_open, theme, on_action, None)
-}
-
 /// Renders the interactive header toolbar wired to `on_action` and an optional [`HeaderDragTracker`].
 pub(crate) fn render_toolbar_with_drag_tracker(
     session: &GuiSession,

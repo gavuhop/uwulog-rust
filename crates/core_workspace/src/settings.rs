@@ -145,8 +145,8 @@ mod tests {
         assert_eq!(normalize_zoom_factor(f32::INFINITY), DEFAULT_UI_ZOOM_FACTOR);
         assert_eq!(normalize_zoom_factor(0.1), MIN_UI_ZOOM_FACTOR);
         assert_eq!(normalize_zoom_factor(4.0), MAX_UI_ZOOM_FACTOR);
-        assert_eq!(normalize_zoom_factor(1.20000005), 1.2);
-        assert_eq!(normalize_zoom_factor(0.89999998), 0.9);
+        assert_eq!(normalize_zoom_factor(1.204), 1.2);
+        assert_eq!(normalize_zoom_factor(0.896), 0.9);
     }
 
     #[test]

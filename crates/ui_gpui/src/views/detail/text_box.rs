@@ -12,25 +12,6 @@ use gpui::{
 use std::collections::HashSet;
 
 const LINE_HEIGHT_PX: f32 = 21.0;
-const DEFAULT_MAX_HEIGHT_PX: f32 = 240.0;
-
-/// Renders a multiline scrollable message box with ANSI parsing/rendering.
-pub fn render_text_box(text: &str, theme: &GpuiTheme) -> AnyElement {
-    let empty_terms = HashSet::new();
-    render_text_box_interactive(
-        "detail-text-box",
-        text,
-        theme.text.primary,
-        &empty_terms,
-        3,
-        DEFAULT_MAX_HEIGHT_PX,
-        None,
-        true,
-        theme,
-        None,
-        None,
-    )
-}
 
 /// Renders an interactive multiline scrollable text box with ANSI color rendering,
 /// term highlighting, manual multiline text selection, and right-click context menu support.

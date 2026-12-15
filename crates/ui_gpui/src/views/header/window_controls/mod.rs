@@ -9,11 +9,8 @@ pub mod windows;
 pub use resize_borders::render_resize_borders;
 pub use windows::{WINDOW_CONTROL_BTN_HEIGHT, WINDOW_CONTROL_BTN_WIDTH};
 
-use crate::theme::{ui_rem, GpuiTheme};
-use gpui::{
-    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
-    Window, WindowControlArea,
-};
+use crate::theme::GpuiTheme;
+use gpui::{AnyElement, App, Window};
 use std::rc::Rc;
 
 /// Optional callback invoked when the user clicks the Close caption button / traffic light.
@@ -125,14 +122,6 @@ impl CaptionButtonType {
     }
 }
 
-/// Renders left-aligned window controls (`Some` only on macOS).
-pub fn render_left_window_controls(
-    platform: WindowControlsPlatform,
-    theme: &GpuiTheme,
-) -> Option<AnyElement> {
-    render_left_window_controls_interactive(platform, true, theme, None)
-}
-
 /// Renders left-aligned window controls (`Some` only on macOS) with window-active dimming and close callback.
 pub fn render_left_window_controls_interactive(
     platform: WindowControlsPlatform,
@@ -148,15 +137,6 @@ pub fn render_left_window_controls_interactive(
         )),
         WindowControlsPlatform::Windows | WindowControlsPlatform::Linux => None,
     }
-}
-
-/// Renders right-aligned window controls (`Some` on Windows and Linux; `None` on macOS).
-pub fn render_right_window_controls(
-    platform: WindowControlsPlatform,
-    is_maximized: bool,
-    theme: &GpuiTheme,
-) -> Option<AnyElement> {
-    render_right_window_controls_interactive(platform, is_maximized, theme, None)
 }
 
 /// Renders right-aligned window controls (`Some` on Windows and Linux; `None` on macOS) with close callback.
@@ -177,90 +157,6 @@ pub fn render_right_window_controls_interactive(
         )),
         WindowControlsPlatform::MacOs => None,
     }
-}
-
-/// Renders the full 32px custom titlebar chrome for `platform`.
-pub fn render_titlebar_chrome(
-    platform: WindowControlsPlatform,
-    title: &str,
-    is_maximized: bool,
-    theme: &GpuiTheme,
-) -> AnyElement {
-    render_titlebar_chrome_interactive(platform, title, is_maximized, true, theme, None)
-}
-
-/// Renders the full 32px custom titlebar chrome with drag region, double-click zoom,
-/// inactive-window dimming (macOS), and wired caption/close controls.
-pub fn render_titlebar_chrome_interactive(
-    platform: WindowControlsPlatform,
-    title: &str,
-    is_maximized: bool,
-    is_window_active: bool,
-    theme: &GpuiTheme,
-    on_close: Option<WindowCloseCallback>,
-) -> AnyElement {
-    let (pad_left, pad_right) = platform.titlebar_padding();
-
-    let mut bar = div()
-        .id("uwu-titlebar-chrome")
-        .flex_shrink_0()
-        .w_full()
-        .h(ui_rem(TITLEBAR_HEIGHT))
-        .overflow_hidden()
-        .pl(px(pad_left))
-        .pr(px(pad_right))
-        .bg(theme.surfaces.mantle)
-        .border_b_1()
-        .border_color(theme.borders.border_subtle)
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0));
-
-    if let Some(left_controls) =
-        render_left_window_controls_interactive(platform, is_window_active, theme, on_close.clone())
-    {
-        bar = bar.child(left_controls);
-    }
-
-    bar = bar.child(
-        div()
-            .id("uwu-titlebar-drag-region")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .flex()
-            .items_center()
-            .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count >= 2 {
-                    window.zoom_window();
-                } else {
-                    window.start_window_move();
-                }
-            })
-            .text_size(ui_rem(12.0))
-            .text_color(theme.text.primary)
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(title.to_string()),
-            ),
-    );
-
-    if let Some(right_controls) =
-        render_right_window_controls_interactive(platform, is_maximized, theme, on_close)
-    {
-        bar = bar.child(right_controls);
-    }
-
-    bar.into_any_element()
 }
 
 #[cfg(test)]

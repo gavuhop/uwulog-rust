@@ -1,8 +1,6 @@
 //! Pure GPUI Header Search Bar combining DSL-highlighted `TextInput`, Clear button & History trigger.
 
-use crate::components::ui::{
-    ButtonVariant, IconButton, TextInput, TextInputEntity, TextInputPaintHandler, TextInputState,
-};
+use crate::components::ui::{ButtonVariant, IconButton, TextInputEntity, TextInputState};
 use crate::theme::GpuiTheme;
 use gpui::{
     div, px, AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -21,57 +19,18 @@ pub const SEARCH_BAR_PLACEHOLDER: &str =
 /// Callback invoked when a search bar control emits an [`AppAction`].
 pub type SearchBarActionCallback = Rc<dyn Fn(AppAction, &mut Window, &mut App) + 'static>;
 
-/// Renders the pure GPUI header search bar (search icon, DSL-highlighted input, clear & history buttons).
-pub fn render_search_bar(
+/// Renders the interactive header search bar with an `Entity<TextInputEntity>`.
+pub(crate) fn render_search_bar_with_entity(
     session: &GuiSession,
     input: &TextInputState,
-    focused: bool,
-    theme: &GpuiTheme,
-) -> AnyElement {
-    render_search_bar_interactive(session, input, focused, theme, None)
-}
-
-/// Renders the interactive pure GPUI header search bar wired to `on_action`.
-pub fn render_search_bar_interactive(
-    session: &GuiSession,
-    input: &TextInputState,
-    focused: bool,
+    _focused: bool,
     theme: &GpuiTheme,
     on_action: Option<SearchBarActionCallback>,
-) -> AnyElement {
-    render_search_bar_with_paint(session, input, focused, theme, on_action, None, None)
-}
-
-/// Renders the interactive header search bar with an optional paint-phase hook or `Entity<TextInputEntity>`.
-pub(crate) fn render_search_bar_with_paint(
-    session: &GuiSession,
-    input: &TextInputState,
-    focused: bool,
-    theme: &GpuiTheme,
-    on_action: Option<SearchBarActionCallback>,
-    on_input_paint: Option<TextInputPaintHandler>,
     input_entity: Option<Entity<TextInputEntity>>,
 ) -> AnyElement {
-    let input_el = if let Some(entity) = input_entity {
-        entity.into_any_element()
-    } else {
-        let mut text_input = TextInput::new("header-search-input")
-            .leading_icon(IconName::MagnifyingGlass)
-            .placeholder(SEARCH_BAR_PLACEHOLDER)
-            .bordered()
-            .dsl_highlighted(true);
-
-        if let Some(ref cb) = on_action {
-            let cb = Rc::clone(cb);
-            text_input = text_input.on_click(move |_, window, cx| {
-                cb(AppAction::FocusSearch, window, cx);
-            });
-        }
-        if let Some(paint_hook) = on_input_paint {
-            text_input = text_input.on_paint(paint_hook);
-        }
-        text_input.render(input, focused, theme)
-    };
+    let input_el = input_entity
+        .map(|entity| entity.into_any_element())
+        .unwrap_or_else(|| div().flex_1().min_w_0().into_any_element());
 
     let autocomplete_open = session.view.search.autocomplete.is_open
         && !session.view.search.autocomplete.suggestions.is_empty();
@@ -164,12 +123,14 @@ mod tests {
         let theme = core_theme_to_gpui(&presets::nord_dimmed());
 
         let empty_input = TextInputState::default();
-        let _empty = render_search_bar(&session, &empty_input, false, &theme);
+        let _empty =
+            render_search_bar_with_entity(&session, &empty_input, false, &theme, None, None);
 
         session.view.search.query = "level:error".to_string();
         session.view.search.history.is_open = true;
         let filled_input = TextInputState::new("level:error");
-        let _filled = render_search_bar(&session, &filled_input, true, &theme);
+        let _filled =
+            render_search_bar_with_entity(&session, &filled_input, true, &theme, None, None);
         assert_eq!(filled_input.text(), "level:error");
     }
 }

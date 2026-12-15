@@ -18,9 +18,8 @@ impl GpuiShellRoot {
         cx: &mut Context<Self>,
     ) {
         self.cell_context_menu = None;
-        self.autoscroll = None;
-        self.autoscroll_pointer = None;
-        self.autoscroll_stepped_on_move = false;
+        self.log_table
+            .update(cx, |table, _| table.interaction_mut().clear_autoscroll());
         self.field_context_menu = Some(menu);
         cx.notify();
     }
@@ -47,25 +46,43 @@ impl GpuiShellRoot {
     }
 
     #[inline]
-    pub fn table_scroll_state(&self, session_id: uuid::Uuid) -> Option<&TableSessionScrollState> {
-        self.table_scrolls.get(&session_id)
+    pub fn table_scroll_state<'a>(
+        &self,
+        session_id: uuid::Uuid,
+        cx: &'a App,
+    ) -> Option<&'a TableSessionScrollState> {
+        self.log_table
+            .read(cx)
+            .interaction()
+            .scrolls
+            .get(&session_id)
     }
 
     #[inline]
-    pub fn is_autoscroll_active(&self) -> bool {
-        self.autoscroll.is_some()
+    pub fn is_autoscroll_active(&self, cx: &App) -> bool {
+        self.log_table.read(cx).interaction().autoscroll.is_some()
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn active_column_resize_col<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        self.log_table
+            .read(cx)
+            .interaction()
+            .column_resize_drag
+            .as_ref()
+            .map(|d| d.col_name.as_str())
     }
 
     /// Cancels any active middle-mouse autoscroll session and returns `true` if one was active.
     pub fn cancel_autoscroll(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.autoscroll.take().is_some() {
-            self.autoscroll_pointer = None;
-            self.autoscroll_stepped_on_move = false;
+        let was_active = self
+            .log_table
+            .update(cx, |table, _| table.interaction_mut().clear_autoscroll());
+        if was_active {
             cx.notify();
-            true
-        } else {
-            false
         }
+        was_active
     }
 
     /// Returns `true` when a blocking modal overlay is currently open and must occlude
@@ -94,8 +111,7 @@ impl GpuiShellRoot {
             return false;
         }
         let first_visible = self
-            .table_scrolls
-            .get(&sid)
+            .table_scroll_state(sid, cx)
             .and_then(|s| s.tab(tab).first_visible_row(row_count))
             .or_else(|| {
                 self.active_session()
@@ -114,9 +130,8 @@ impl GpuiShellRoot {
     }
 
     pub fn open_cell_context_menu_at(&mut self, menu: OpenCellContextMenu, cx: &mut Context<Self>) {
-        self.autoscroll = None;
-        self.autoscroll_pointer = None;
-        self.autoscroll_stepped_on_move = false;
+        self.log_table
+            .update(cx, |table, _| table.interaction_mut().clear_autoscroll());
         self.cell_context_menu = Some(menu);
         cx.notify();
     }
@@ -140,17 +155,18 @@ impl GpuiShellRoot {
         self.cell_context_menu = None;
         self.header_drag_pointer_x = None;
         self.header_drag_pointer_y = None;
-        self.autoscroll = None;
-        self.autoscroll_pointer = None;
-        self.autoscroll_stepped_on_move = false;
         if let Some(session) = self.active_session_mut() {
             session.view.shared.columns.clear_header_drag();
             session.view.shared.columns.table_animations.reset();
         }
-        self.column_resize_drag = Some(ColumnResizeDrag {
-            col_name,
-            start_pointer_x: pointer_x,
-            start_width,
+        self.log_table.update(cx, |table, _| {
+            let state = table.interaction_mut();
+            state.clear_autoscroll();
+            state.column_resize_drag = Some(ColumnResizeDrag {
+                col_name,
+                start_pointer_x: pointer_x,
+                start_width,
+            });
         });
         cx.notify();
     }
@@ -180,10 +196,11 @@ impl GpuiShellRoot {
         cx: &mut Context<Self>,
     ) {
         self.cell_context_menu = None;
-        self.column_resize_drag = None;
-        self.autoscroll = None;
-        self.autoscroll_pointer = None;
-        self.autoscroll_stepped_on_move = false;
+        self.log_table.update(cx, |table, _| {
+            let state = table.interaction_mut();
+            state.column_resize_drag = None;
+            state.clear_autoscroll();
+        });
         if let Some(session) = self.active_session_mut() {
             session.view.shared.columns.header_drag = Some(HeaderDragState {
                 name: col_name,
@@ -197,14 +214,20 @@ impl GpuiShellRoot {
     }
 
     pub fn begin_vscrollbar_drag(&mut self, ratio: f32, cx: &mut Context<Self>) {
-        self.vscrollbar_dragging = true;
-        self.hscrollbar_dragging = false;
+        self.log_table.update(cx, |table, _| {
+            let state = table.interaction_mut();
+            state.vscrollbar_dragging = true;
+            state.hscrollbar_dragging = false;
+        });
         self.jump_vertical_scrollbar(ratio, cx);
     }
 
     pub fn begin_hscrollbar_drag(&mut self, ratio: f32, cx: &mut Context<Self>) {
-        self.hscrollbar_dragging = true;
-        self.vscrollbar_dragging = false;
+        self.log_table.update(cx, |table, _| {
+            let state = table.interaction_mut();
+            state.hscrollbar_dragging = true;
+            state.vscrollbar_dragging = false;
+        });
         self.jump_horizontal_scrollbar(ratio, cx);
     }
 
@@ -214,12 +237,16 @@ impl GpuiShellRoot {
         pointer_y: f32,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((mut state, _)) = self.autoscroll else {
+        let Some(out) = self.log_table.update(cx, |table, _| {
+            let state = table.interaction_mut();
+            let (mut st, _) = state.autoscroll?;
+            let out = st.step(pointer_x, pointer_y);
+            let dir = pick_autoscroll_direction(out.delta_x, out.delta_y);
+            state.autoscroll = Some((st, dir));
+            Some(out)
+        }) else {
             return false;
         };
-        let out = state.step(pointer_x, pointer_y);
-        let dir = pick_autoscroll_direction(out.delta_x, out.delta_y);
-        self.autoscroll = Some((state, dir));
 
         if let Some((sid, tab, row_count, is_live, total_w)) = self.active_session().map(|s| {
             let tab = s.view.active_tab;
@@ -240,41 +267,51 @@ impl GpuiShellRoot {
                 total_visible_columns_width(&visible_cols),
             )
         }) {
-            let (updated_h, updated_first_vis, should_unlatch, should_latch) = {
-                let scroll_tab = self.table_scrolls.entry(sid).or_default().tab_mut(tab);
-                let max_h = scroll_tab.max_horizontal_scroll(total_w, 1024.0);
-                let updated_h = if out.delta_x != 0.0 {
-                    scroll_tab.h_scroll_offset =
-                        (scroll_tab.h_scroll_offset + out.delta_x).clamp(0.0, max_h);
-                    Some(scroll_tab.h_scroll_offset)
-                } else {
-                    None
-                };
-                let mut should_unlatch = false;
-                let mut should_latch = false;
-                let mut updated_first_vis = None;
-                if out.delta_y != 0.0 {
-                    let base = scroll_tab.list_handle.0.borrow().base_handle.clone();
-                    let cur = base.offset();
-                    let base_max_y = f32::from(base.max_offset().y);
-                    let max_y = if base_max_y.is_finite() && base_max_y > 0.0 {
-                        base_max_y
+            let (updated_h, updated_first_vis, should_unlatch, should_latch) =
+                self.log_table.update(cx, |table, _| {
+                    let scroll_tab = table
+                        .interaction_mut()
+                        .scrolls
+                        .entry(sid)
+                        .or_default()
+                        .tab_mut(tab);
+                    let max_h = scroll_tab.max_horizontal_scroll(total_w, 1024.0);
+                    let updated_h = if out.delta_x != 0.0 {
+                        scroll_tab.h_scroll_offset =
+                            (scroll_tab.h_scroll_offset + out.delta_x).clamp(0.0, max_h);
+                        Some(scroll_tab.h_scroll_offset)
                     } else {
-                        (row_count as f32 * TABLE_ROW_HEIGHT - scroll_tab.viewport_height_px(400.0))
-                            .max(0.0)
+                        None
                     };
-                    let next_y = (f32::from(cur.y) - out.delta_y).clamp(-max_y, 0.0);
-                    base.set_offset(point(cur.x, px(next_y)));
-                    scroll_tab.clear_cached_scroll_range();
-                    updated_first_vis = scroll_tab.first_visible_row(row_count);
-                    if out.delta_y < 0.0 && is_live {
-                        should_unlatch = true;
-                    } else if out.delta_y > 0.0 && !is_live && scroll_tab.is_at_bottom(row_count) {
-                        should_latch = true;
+                    let mut should_unlatch = false;
+                    let mut should_latch = false;
+                    let mut updated_first_vis = None;
+                    if out.delta_y != 0.0 {
+                        let base = scroll_tab.list_handle.0.borrow().base_handle.clone();
+                        let cur = base.offset();
+                        let base_max_y = f32::from(base.max_offset().y);
+                        let max_y = if base_max_y.is_finite() && base_max_y > 0.0 {
+                            base_max_y
+                        } else {
+                            (row_count as f32 * TABLE_ROW_HEIGHT
+                                - scroll_tab.viewport_height_px(400.0))
+                            .max(0.0)
+                        };
+                        let next_y = (f32::from(cur.y) - out.delta_y).clamp(-max_y, 0.0);
+                        base.set_offset(point(cur.x, px(next_y)));
+                        scroll_tab.clear_cached_scroll_range();
+                        updated_first_vis = scroll_tab.first_visible_row(row_count);
+                        if out.delta_y < 0.0 && is_live {
+                            should_unlatch = true;
+                        } else if out.delta_y > 0.0
+                            && !is_live
+                            && scroll_tab.is_at_bottom(row_count)
+                        {
+                            should_latch = true;
+                        }
                     }
-                }
-                (updated_h, updated_first_vis, should_unlatch, should_latch)
-            };
+                    (updated_h, updated_first_vis, should_unlatch, should_latch)
+                });
             if let Some(h) = updated_h {
                 if let Some(session) = self.active_session_mut() {
                     session.view.tab_or_main_mut(tab).hscroll_offset = h;
@@ -309,14 +346,23 @@ impl GpuiShellRoot {
             return;
         }
 
-        if self.vscrollbar_dragging {
+        let (vscrollbar_dragging, hscrollbar_dragging, column_resize_drag, autoscroll_active) = {
+            let state = self.log_table.read(cx).interaction();
+            (
+                state.vscrollbar_dragging,
+                state.hscrollbar_dragging,
+                state.column_resize_drag.clone(),
+                state.autoscroll.is_some(),
+            )
+        };
+
+        if vscrollbar_dragging {
             if let Some((sid, tab)) = self
                 .active_session()
                 .map(|s| (s.session.id, s.view.active_tab))
             {
                 let (origin_y, height) = self
-                    .table_scrolls
-                    .get(&sid)
+                    .table_scroll_state(sid, cx)
                     .map(|st| {
                         let t = st.tab(tab);
                         let bounds = t.vscrollbar_bounds.get().or_else(|| t.body_bounds.get());
@@ -334,14 +380,13 @@ impl GpuiShellRoot {
             return;
         }
 
-        if self.hscrollbar_dragging {
+        if hscrollbar_dragging {
             if let Some((sid, tab)) = self
                 .active_session()
                 .map(|s| (s.session.id, s.view.active_tab))
             {
                 let (origin_x, width) = self
-                    .table_scrolls
-                    .get(&sid)
+                    .table_scroll_state(sid, cx)
                     .map(|st| {
                         let t = st.tab(tab);
                         let bounds = t.hscrollbar_bounds.get().or_else(|| t.body_bounds.get());
@@ -370,7 +415,7 @@ impl GpuiShellRoot {
             return;
         }
 
-        if let Some(resize) = self.column_resize_drag.clone() {
+        if let Some(resize) = column_resize_drag {
             let delta = pointer_x - resize.start_pointer_x;
             let clamped = clamp_column_width(&resize.col_name, resize.start_width + delta);
             if let Some(session) = self.active_session_mut() {
@@ -395,10 +440,14 @@ impl GpuiShellRoot {
             return;
         }
 
-        if self.autoscroll.is_some() {
-            self.autoscroll_pointer = Some((pointer_x, pointer_y));
+        if autoscroll_active {
+            self.log_table.update(cx, |table, _| {
+                table.interaction_mut().autoscroll_pointer = Some((pointer_x, pointer_y));
+            });
             self.step_autoscroll(pointer_x, pointer_y, cx);
-            self.autoscroll_stepped_on_move = true;
+            self.log_table.update(cx, |table, _| {
+                table.interaction_mut().autoscroll_stepped_on_move = true;
+            });
             cx.notify();
         }
     }
@@ -407,19 +456,28 @@ impl GpuiShellRoot {
     pub fn end_pointer_drag(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
 
-        if self.vscrollbar_dragging {
-            self.vscrollbar_dragging = false;
-            changed = true;
-        }
-        if self.hscrollbar_dragging {
-            self.hscrollbar_dragging = false;
+        let (sb_changed, ended_col_resize) = self.log_table.update(cx, |table, _| {
+            let state = table.interaction_mut();
+            let mut sb = false;
+            if state.vscrollbar_dragging {
+                state.vscrollbar_dragging = false;
+                sb = true;
+            }
+            if state.hscrollbar_dragging {
+                state.hscrollbar_dragging = false;
+                sb = true;
+            }
+            let col_resize = state.column_resize_drag.take().is_some();
+            (sb, col_resize)
+        });
+        if sb_changed {
             changed = true;
         }
 
         if self.detail_resize_drag.take().is_some() {
             changed = true;
         }
-        if self.column_resize_drag.take().is_some() {
+        if ended_col_resize {
             if let Some(session) = self.active_session_mut() {
                 session.view.shared.columns.schedule_save_after_drag();
             }
@@ -498,16 +556,21 @@ impl GpuiShellRoot {
             }
         }
 
-        if let Some((ref mut st, _)) = self.autoscroll {
-            if st.is_holding {
-                st.is_holding = false;
-                if st.max_displacement > 6.0 {
-                    self.autoscroll = None;
-                    self.autoscroll_pointer = None;
-                    self.autoscroll_stepped_on_move = false;
+        let autoscroll_changed = self.log_table.update(cx, |table, _| {
+            let state = table.interaction_mut();
+            if let Some((ref mut st, _)) = state.autoscroll {
+                if st.is_holding {
+                    st.is_holding = false;
+                    if st.max_displacement > 6.0 {
+                        state.clear_autoscroll();
+                    }
+                    return true;
                 }
-                changed = true;
             }
+            false
+        });
+        if autoscroll_changed {
+            changed = true;
         }
 
         if changed {
@@ -524,18 +587,19 @@ impl GpuiShellRoot {
         if self.has_blocking_scroll_overlay() {
             return;
         }
-        if self.autoscroll.is_some() {
-            self.autoscroll = None;
-            self.autoscroll_pointer = None;
-            self.autoscroll_stepped_on_move = false;
-        } else {
-            self.autoscroll = Some((
-                AutoScrollState::begin(origin_x, origin_y),
-                AutoScrollDirection::Idle,
-            ));
-            self.autoscroll_pointer = Some((origin_x, origin_y));
-            self.autoscroll_stepped_on_move = false;
-        }
+        self.log_table.update(cx, |table, _| {
+            let state = table.interaction_mut();
+            if state.autoscroll.is_some() {
+                state.clear_autoscroll();
+            } else {
+                state.autoscroll = Some((
+                    AutoScrollState::begin(origin_x, origin_y),
+                    AutoScrollDirection::Idle,
+                ));
+                state.autoscroll_pointer = Some((origin_x, origin_y));
+                state.autoscroll_stepped_on_move = false;
+            }
+        });
         cx.notify();
     }
 
@@ -575,16 +639,21 @@ impl GpuiShellRoot {
         let delta = event.delta.pixel_delta(px(TABLE_ROW_HEIGHT));
         let dx = f32::from(delta.x);
         let dy = f32::from(delta.y);
-
-        let scroll_tab = self.table_scrolls.entry(sid).or_default().tab_mut(tab);
-        let viewport_h = scroll_tab.viewport_height_px(400.0);
-        let max_h = scroll_tab.max_horizontal_scroll(total_w, 1024.0);
         let content_h = row_count as f32 * TABLE_ROW_HEIGHT;
 
-        // Shift + vertical wheel or horizontal wheel -> horizontal scroll
+        // Shift + vertical wheel -> horizontal scroll only
         if event.modifiers.shift && dy != 0.0 {
-            scroll_tab.h_scroll_offset = (scroll_tab.h_scroll_offset - dy).clamp(0.0, max_h);
-            let updated_h = scroll_tab.h_scroll_offset;
+            let updated_h = self.log_table.update(cx, |table, _| {
+                let scroll_tab = table
+                    .interaction_mut()
+                    .scrolls
+                    .entry(sid)
+                    .or_default()
+                    .tab_mut(tab);
+                let max_h = scroll_tab.max_horizontal_scroll(total_w, 1024.0);
+                scroll_tab.h_scroll_offset = (scroll_tab.h_scroll_offset - dy).clamp(0.0, max_h);
+                scroll_tab.h_scroll_offset
+            });
             if let Some(session) = self.active_session_mut() {
                 session.view.tab_or_main_mut(tab).hscroll_offset = updated_h;
                 session.view.shared.columns.table_animations.reset();
@@ -592,27 +661,43 @@ impl GpuiShellRoot {
             cx.notify();
             return;
         }
-        if dx != 0.0 {
-            scroll_tab.h_scroll_offset = (scroll_tab.h_scroll_offset - dx).clamp(0.0, max_h);
-            let updated_h = scroll_tab.h_scroll_offset;
+
+        let (viewport_h, updated_h, v_offset, first_visible, at_bottom) =
+            self.log_table.update(cx, |table, _| {
+                let scroll_tab = table
+                    .interaction_mut()
+                    .scrolls
+                    .entry(sid)
+                    .or_default()
+                    .tab_mut(tab);
+                let viewport_h = scroll_tab.viewport_height_px(400.0);
+                let max_h = scroll_tab.max_horizontal_scroll(total_w, 1024.0);
+                let updated_h = if dx != 0.0 {
+                    scroll_tab.h_scroll_offset =
+                        (scroll_tab.h_scroll_offset - dx).clamp(0.0, max_h);
+                    Some(scroll_tab.h_scroll_offset)
+                } else {
+                    None
+                };
+                if dy != 0.0 {
+                    scroll_tab.clear_cached_scroll_range();
+                }
+                (
+                    viewport_h,
+                    updated_h,
+                    scroll_tab.vertical_offset_px(),
+                    scroll_tab.first_visible_row(row_count),
+                    scroll_tab.is_at_bottom(row_count),
+                )
+            });
+
+        if let Some(h) = updated_h {
             if let Some(session) = self.active_session_mut() {
-                session.view.tab_or_main_mut(tab).hscroll_offset = updated_h;
+                session.view.tab_or_main_mut(tab).hscroll_offset = h;
                 session.view.shared.columns.table_animations.reset();
             }
             cx.notify();
         }
-
-        let (v_offset, first_visible, at_bottom) = {
-            let scroll_tab = self.table_scrolls.entry(sid).or_default().tab_mut(tab);
-            if dy != 0.0 {
-                scroll_tab.clear_cached_scroll_range();
-            }
-            (
-                scroll_tab.vertical_offset_px(),
-                scroll_tab.first_visible_row(row_count),
-                scroll_tab.is_at_bottom(row_count),
-            )
-        };
 
         if let Some(session) = self.active_session_mut() {
             session.view.stream_mut(tab).first_visible_row = first_visible;
@@ -647,10 +732,15 @@ impl GpuiShellRoot {
         }
         let target_row =
             ((ratio.clamp(0.0, 1.0) * (row_count - 1) as f32).round() as usize).min(row_count - 1);
-        {
-            let scroll_tab = self.table_scrolls.entry(sid).or_default().tab_mut(tab);
+        self.log_table.update(cx, |table, _| {
+            let scroll_tab = table
+                .interaction_mut()
+                .scrolls
+                .entry(sid)
+                .or_default()
+                .tab_mut(tab);
             scroll_tab.scroll_to_row(target_row, Some(ScrollAlign::Min));
-        }
+        });
         if let Some(session) = self.active_session_mut() {
             session.view.stream_mut(tab).first_visible_row = Some(target_row);
         }
@@ -682,10 +772,18 @@ impl GpuiShellRoot {
         }) else {
             return;
         };
-        let scroll_tab = self.table_scrolls.entry(sid).or_default().tab_mut(tab);
-        let max_h = scroll_tab.max_horizontal_scroll(total_w, 1024.0);
-        let next_h = (ratio.clamp(0.0, 1.0) * max_h).clamp(0.0, max_h);
-        scroll_tab.h_scroll_offset = next_h;
+        let next_h = self.log_table.update(cx, |table, _| {
+            let scroll_tab = table
+                .interaction_mut()
+                .scrolls
+                .entry(sid)
+                .or_default()
+                .tab_mut(tab);
+            let max_h = scroll_tab.max_horizontal_scroll(total_w, 1024.0);
+            let next_h = (ratio.clamp(0.0, 1.0) * max_h).clamp(0.0, max_h);
+            scroll_tab.h_scroll_offset = next_h;
+            next_h
+        });
         if let Some(session) = self.active_session_mut() {
             session.view.tab_or_main_mut(tab).hscroll_offset = next_h;
             session.view.shared.columns.table_animations.reset();
@@ -693,7 +791,7 @@ impl GpuiShellRoot {
         cx.notify();
     }
 
-    pub(super) fn apply_horizontal_scroll_delta(&mut self, delta: f32) {
+    pub(super) fn apply_horizontal_scroll_delta(&mut self, delta: f32, cx: &mut Context<Self>) {
         let Some((sid, tab, total_w)) = self.active_session().map(|s| {
             let visible_cols: Vec<_> = s
                 .view
@@ -712,10 +810,17 @@ impl GpuiShellRoot {
         }) else {
             return;
         };
-        let scroll_tab = self.table_scrolls.entry(sid).or_default().tab_mut(tab);
-        let max_h = scroll_tab.max_horizontal_scroll(total_w, 1024.0);
-        scroll_tab.h_scroll_offset = (scroll_tab.h_scroll_offset + delta).clamp(0.0, max_h);
-        let updated_h = scroll_tab.h_scroll_offset;
+        let updated_h = self.log_table.update(cx, |table, _| {
+            let scroll_tab = table
+                .interaction_mut()
+                .scrolls
+                .entry(sid)
+                .or_default()
+                .tab_mut(tab);
+            let max_h = scroll_tab.max_horizontal_scroll(total_w, 1024.0);
+            scroll_tab.h_scroll_offset = (scroll_tab.h_scroll_offset + delta).clamp(0.0, max_h);
+            scroll_tab.h_scroll_offset
+        });
         if let Some(session) = self.active_session_mut() {
             session.view.tab_or_main_mut(tab).hscroll_offset = updated_h;
             session.view.shared.columns.table_animations.reset();
@@ -725,20 +830,20 @@ impl GpuiShellRoot {
     pub(super) fn sync_active_table_scroll(&mut self, vp: Size<Pixels>, cx: &mut Context<Self>) {
         let Some(session_meta) = self.active_session().map(|s| {
             let tab = s.view.active_tab;
-            let visible_cols: Vec<_> = s
+            let total_w: f32 = s
                 .view
                 .shared
                 .columns
                 .columns
                 .iter()
                 .filter(|c| c.visible)
-                .cloned()
-                .collect();
+                .map(|c| clamp_column_width(&c.name, c.width))
+                .sum();
             (
                 s.session.id,
                 tab,
                 s.view.stream(tab).cached_logs.len(),
-                total_visible_columns_width(&visible_cols),
+                total_w,
                 matches!(
                     s.view.stream(tab).pending_scroll,
                     Some(ScrollCommand::MaintainOffset(_))
@@ -756,8 +861,13 @@ impl GpuiShellRoot {
             .active_session_mut()
             .and_then(|s| s.consume_horizontal_scroll(tab));
 
-        let h_scroll_changed = {
-            let scroll_tab = self.table_scrolls.entry(sid).or_default().tab_mut(tab);
+        let (h_scroll_changed, first_vis, synced_h) = self.log_table.update(cx, |table, _| {
+            let scroll_tab = table
+                .interaction_mut()
+                .scrolls
+                .entry(sid)
+                .or_default()
+                .tab_mut(tab);
             let max_h = scroll_tab.max_horizontal_scroll(total_w, f32::from(vp.width));
             let prev_h = scroll_tab.h_scroll_offset;
             if let Some(delta) = h_delta {
@@ -769,16 +879,12 @@ impl GpuiShellRoot {
             if let Some((target_row, align)) = scroll_target {
                 scroll_tab.scroll_to_row(target_row, align);
             }
-            changed
-        };
-
-        let (first_vis, synced_h) = {
-            let scroll_tab = self.table_scrolls.entry(sid).or_default().tab(tab);
             (
+                changed,
                 scroll_tab.first_visible_row(row_count),
                 scroll_tab.h_scroll_offset,
             )
-        };
+        });
         if let Some(session) = self.active_session_mut() {
             session.view.stream_mut(tab).first_visible_row = first_vis;
             session.view.tab_or_main_mut(tab).hscroll_offset = synced_h;

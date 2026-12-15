@@ -4,11 +4,11 @@ use super::helpers::{
     render_inline_error_banner, render_remote_subview_header, RemoteRowClickHandler,
 };
 use super::types::{DevContainerPickerStage, DevContainerPickerState};
+use super::{RemoteServersModal, RemoteServersModalEvent};
 use crate::components::ui::{AppButton, ButtonVariant};
 use crate::theme::{ui_rem, GpuiTheme};
-use gpui::{div, AnyElement, App, IntoElement, ParentElement, Styled, Task, Window};
+use gpui::{div, AnyElement, Context, IntoElement, ParentElement, Styled, Task};
 use std::path::PathBuf;
-use std::rc::Rc;
 use uwu_core_workspace::DockerConnection;
 use uwu_driver_transport::{DockerContainerInfo, DockerTransport};
 use uwu_icons::IconName;
@@ -101,153 +101,127 @@ pub fn spawn_devcontainer_open(
     })
 }
 
-/// Parameterless callback for DevContainer picker actions (Back / Cancel / Retry).
-pub type DevContainerUnitCallback = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
-
-/// Callbacks wired into [`render_devcontainer_picker_subview_interactive`].
-#[derive(Default)]
-pub struct DevContainerPickerCallbacks {
-    pub on_back: Option<DevContainerUnitCallback>,
-    pub on_retry: Option<DevContainerUnitCallback>,
-}
-
-/// Renders the DevContainer Picker subview (stateless smoke-render wrapper).
-pub fn render_devcontainer_picker_subview(
-    dc_state: &DevContainerPickerState,
-    theme: &GpuiTheme,
-) -> AnyElement {
-    render_devcontainer_picker_subview_interactive(
-        dc_state,
-        false,
-        theme,
-        DevContainerPickerCallbacks::default(),
-    )
-}
-
-/// Renders the interactive DevContainer Picker subview with non-blocking connecting spinner
-/// and an inline error banner (Holdout H6.2 — never promotes errors to toasts).
-pub fn render_devcontainer_picker_subview_interactive(
-    dc_state: &DevContainerPickerState,
-    can_retry: bool,
-    theme: &GpuiTheme,
-    callbacks: DevContainerPickerCallbacks,
-) -> AnyElement {
-    let back_header = callbacks.on_back.as_ref().map(|cb| {
-        let cb = Rc::clone(cb);
-        Box::new(
-            move |_ev: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                cb(window, cx);
-            },
-        ) as RemoteRowClickHandler
-    });
-
-    let header = render_remote_subview_header(
-        "remote-devcontainer-picker",
-        Some("Back"),
-        IconName::ArrowLeft,
-        Some(IconName::Box),
-        "Connect Dev Container",
-        theme,
-        back_header,
-    );
-
-    let body = match &dc_state.stage {
-        DevContainerPickerStage::Connecting { local_folder } => {
-            let folder_path = PathBuf::from(local_folder);
-            let folder_name = folder_path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(local_folder.as_str())
-                .to_string();
-
-            let mut cancel_btn = AppButton::new("devcontainer-connecting-cancel-btn")
-                .label("Cancel")
-                .variant(ButtonVariant::Default);
-            if let Some(cb) = callbacks.on_back {
-                cancel_btn = cancel_btn.on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    cb(window, cx);
-                });
+impl RemoteServersModal {
+    /// Renders the interactive DevContainer Picker subview with non-blocking connecting spinner
+    /// and an inline error banner (Holdout H6.2 — never promotes errors to toasts).
+    pub(super) fn render_devcontainer_picker_subview(
+        &self,
+        dc_state: &DevContainerPickerState,
+        theme: &GpuiTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let back_header: RemoteRowClickHandler = Box::new(cx.listener(|this, _, _, cx| {
+            if !this.step_back(cx) {
+                cx.emit(RemoteServersModalEvent::Close);
             }
+        }));
 
-            div()
-                .w_full()
-                .py(ui_rem(16.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(ui_rem(8.0))
-                .child(
-                    div()
-                        .text_size(ui_rem(14.0))
-                        .text_color(theme.text.primary)
-                        .child(format!("Connecting to Dev Container for `{folder_name}`…")),
-                )
-                .child(
-                    div()
-                        .text_size(ui_rem(12.0))
-                        .text_color(theme.text.muted)
-                        .child("Probing Docker daemon and `.devcontainer/devcontainer.json` in background."),
-                )
-                .child(div().pt(ui_rem(4.0)).child(cancel_btn.render(theme)))
-                .into_any_element()
-        }
-        DevContainerPickerStage::Error(err_msg) => {
-            let mut action_row = div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(ui_rem(6.0));
+        let header = render_remote_subview_header(
+            "remote-devcontainer-picker",
+            Some("Back"),
+            IconName::ArrowLeft,
+            Some(IconName::Box),
+            "Connect Dev Container",
+            theme,
+            Some(back_header),
+        );
 
-            let mut back_btn = AppButton::new("devcontainer-error-back-btn")
-                .label("Back")
-                .variant(ButtonVariant::Ghost);
-            if let Some(cb) = callbacks.on_back {
-                back_btn = back_btn.on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    cb(window, cx);
-                });
-            }
-            action_row = action_row.child(back_btn.render(theme));
+        let body = match &dc_state.stage {
+            DevContainerPickerStage::Connecting { local_folder } => {
+                let folder_path = PathBuf::from(local_folder);
+                let folder_name = folder_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(local_folder.as_str())
+                    .to_string();
 
-            if can_retry {
-                let mut retry_btn = AppButton::new("devcontainer-error-retry-btn")
-                    .label("Retry")
-                    .icon(IconName::Restart)
-                    .variant(ButtonVariant::Primary);
-                if let Some(cb) = callbacks.on_retry {
-                    retry_btn = retry_btn.on_click(move |_, window, cx| {
+                let cancel_btn = AppButton::new("devcontainer-connecting-cancel-btn")
+                    .label("Cancel")
+                    .variant(ButtonVariant::Default)
+                    .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
-                        cb(window, cx);
-                    });
-                }
-                action_row = action_row.child(retry_btn.render(theme));
+                        if !this.step_back(cx) {
+                            cx.emit(RemoteServersModalEvent::Close);
+                        }
+                    }));
+
+                div()
+                    .w_full()
+                    .py(ui_rem(16.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(ui_rem(8.0))
+                    .child(
+                        div()
+                            .text_size(ui_rem(14.0))
+                            .text_color(theme.text.primary)
+                            .child(format!("Connecting to Dev Container for `{folder_name}`…")),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_rem(12.0))
+                            .text_color(theme.text.muted)
+                            .child("Probing Docker daemon and `.devcontainer/devcontainer.json` in background."),
+                    )
+                    .child(div().pt(ui_rem(4.0)).child(cancel_btn.render(theme)))
+                    .into_any_element()
             }
+            DevContainerPickerStage::Error(err_msg) => {
+                let mut action_row = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(ui_rem(6.0));
 
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(ui_rem(10.0))
-                .child(render_inline_error_banner(
-                    "devcontainer-inline-error-banner",
-                    err_msg,
-                    theme,
-                ))
-                .child(action_row)
-                .into_any_element()
-        }
-    };
+                let back_btn = AppButton::new("devcontainer-error-back-btn")
+                    .label("Back")
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        if !this.step_back(cx) {
+                            cx.emit(RemoteServersModalEvent::Close);
+                        }
+                    }));
+                action_row = action_row.child(back_btn.render(theme));
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(ui_rem(8.0))
-        .child(header)
-        .child(body)
-        .into_any_element()
+                if self.last_devcontainer_folder.is_some() {
+                    let retry_btn = AppButton::new("devcontainer-error-retry-btn")
+                        .label("Retry")
+                        .icon(IconName::Restart)
+                        .variant(ButtonVariant::Primary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.handle_devcontainer_retry(cx);
+                        }));
+                    action_row = action_row.child(retry_btn.render(theme));
+                }
+
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(ui_rem(10.0))
+                    .child(render_inline_error_banner(
+                        "devcontainer-inline-error-banner",
+                        err_msg,
+                        theme,
+                    ))
+                    .child(action_row)
+                    .into_any_element()
+            }
+        };
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(8.0))
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
 }

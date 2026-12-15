@@ -59,13 +59,13 @@ impl GpuiShellRoot {
         switched
     }
 
-    pub(super) fn restore_uncommitted_theme_preview(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn restore_uncommitted_theme_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(orig_id) = self.theme_preview.cancel_and_restore_id() {
             let _ = self.set_theme(&orig_id, cx);
         }
     }
 
-    pub(super) fn close_main_menu_and_restore(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn close_main_menu_and_restore(&mut self, cx: &mut Context<Self>) -> bool {
         let was_open = self.overlays.is_open(OverlayLayer::MainMenu)
             || self.overlays.is_open(OverlayLayer::ThemeSubmenu);
         self.overlays.close_main_menu();
@@ -90,13 +90,26 @@ impl GpuiShellRoot {
         self.source_switcher_state.reset();
     }
 
-    pub(super) fn close_remote_servers_internal(&mut self) {
-        self.remote_modal_state_compat.reset();
-        self.remote_compat_dirty = false;
-        if matches!(self.active_modal, Some(ActiveModal::Remote(_))) {
+    pub(super) fn clear_active_modal_for_layer(&mut self, layer: OverlayLayer) {
+        let should_clear = matches!(
+            (layer, &self.active_modal),
+            (OverlayLayer::AboutModal, Some(ActiveModal::About(_)))
+                | (OverlayLayer::LaunchModal, Some(ActiveModal::Launch(_)))
+                | (OverlayLayer::ColumnsModal, Some(ActiveModal::Columns(_)))
+                | (OverlayLayer::KeymapModal, Some(ActiveModal::Keymap(_)))
+                | (
+                    OverlayLayer::RemoteServersModal,
+                    Some(ActiveModal::Remote(_))
+                )
+        );
+        if should_clear {
             self.active_modal = None;
             self._modal_subscription = None;
         }
+    }
+
+    pub(super) fn close_remote_servers_internal(&mut self) {
+        self.clear_active_modal_for_layer(OverlayLayer::RemoteServersModal);
         self.overlays.close(OverlayLayer::RemoteServersModal);
     }
 
@@ -106,7 +119,9 @@ impl GpuiShellRoot {
         self.clear_context_menus();
         self.close_main_menu_and_restore(cx);
         self.close_project_picker_internal(cx);
-        self.close_source_switcher_internal();
+        if self.overlays.is_open(OverlayLayer::SourceSwitcher) {
+            self.close_source_switcher_internal();
+        }
         self.close_remote_servers_internal();
         self.dismiss_search_popups(cx);
     }
@@ -120,7 +135,6 @@ impl GpuiShellRoot {
         self.dismiss_transient_popups(cx);
         self.capture_previous_focus_for_overlay(window.as_deref_mut(), cx);
         self.search_focused = false;
-        self.remote_placement_compat = placement;
 
         let active_location = self.active_session().map(|s| s.session.location.clone());
         let modal = cx.new(|cx| {
@@ -129,7 +143,6 @@ impl GpuiShellRoot {
                 self.workspace_store.clone(),
                 active_location,
                 self.keymap.clone(),
-                self.theme.clone(),
                 cx,
             )
         });
@@ -166,8 +179,17 @@ impl GpuiShellRoot {
             self.search_focused = false;
             changed = true;
         }
-        if self.search_input.marked_range().is_some() {
-            self.search_input.unmark_text();
+        if self
+            .search_input_entity
+            .read(cx)
+            .state()
+            .marked_range()
+            .is_some()
+        {
+            self.search_input_entity.update(cx, |input, cx| {
+                input.state_mut().unmark_text();
+                cx.notify();
+            });
             changed = true;
         }
         if self.overlays.top().is_none() && self.active_session().is_some() {
@@ -347,7 +369,6 @@ impl GpuiShellRoot {
         };
 
         if let Some(updated_query) = updated_query {
-            self.search_input.set_text(updated_query.clone());
             self.search_input_entity
                 .update(cx, |input, cx| input.set_text(updated_query, cx));
             self.autocomplete_scroll_handle.scroll_to_item(0);
@@ -391,7 +412,8 @@ impl GpuiShellRoot {
             session.view.search.autocomplete.just_applied = true;
             session.view.search.mark_needs_search();
         }
-        self.search_input.set_text(query);
+        self.search_input_entity
+            .update(cx, |input, cx| input.set_text(query, cx));
         self.search_focused = true;
         self.spawn_search(cx);
         cx.notify();
@@ -624,101 +646,10 @@ impl GpuiShellRoot {
     ) -> Option<gpui::AnyElement> {
         match self.overlays.top() {
             Some(OverlayLayer::MainMenu) | Some(OverlayLayer::ThemeSubmenu) => {
-                let weak_menu_act = cx.entity().downgrade();
-                let weak_sub_toggle = cx.entity().downgrade();
-                let weak_theme_hover = cx.entity().downgrade();
-                let weak_theme_commit = cx.entity().downgrade();
-                let weak_menu_dismiss = cx.entity().downgrade();
-                let committed_id = self
-                    .theme_preview
-                    .original_theme_id
-                    .as_deref()
-                    .unwrap_or(self.theme.id.as_str());
-                Some(render_main_menu_popup_interactive(
-                    &self.overlays,
-                    !self.sessions.is_empty(),
-                    Some(committed_id),
-                    viewport_size,
-                    &self.theme,
-                    MainMenuCallbacks {
-                        on_action: Some(Rc::new(move |action, _window, cx| {
-                            let _ = weak_menu_act.update(cx, |shell, cx| {
-                                shell.close_main_menu_and_restore(cx);
-                                shell.dispatch_action(action.clone(), cx);
-                            });
-                        })),
-                        on_theme_submenu_toggle: Some(Rc::new(move |open, _window, cx| {
-                            let _ = weak_sub_toggle.update(cx, |shell, cx| {
-                                if open {
-                                    shell.overlays.push(OverlayLayer::ThemeSubmenu);
-                                } else {
-                                    shell.overlays.close(OverlayLayer::ThemeSubmenu);
-                                    shell.restore_uncommitted_theme_preview(cx);
-                                }
-                                cx.notify();
-                            });
-                        })),
-                        on_theme_hover: Some(Rc::new(move |tid, _window, cx| {
-                            let _ = weak_theme_hover.update(cx, |shell, cx| {
-                                shell.begin_theme_hover_preview(&tid, cx);
-                            });
-                        })),
-                        on_theme_commit: Some(Rc::new(move |tid, _window, cx| {
-                            let _ = weak_theme_commit.update(cx, |shell, cx| {
-                                shell.commit_theme_selection(&tid, cx);
-                            });
-                        })),
-                        on_dismiss: Some(Rc::new(move |_window, cx| {
-                            let _ = weak_menu_dismiss.update(cx, |shell, cx| {
-                                shell.dispatch_action(AppAction::CloseMainMenu, cx);
-                            });
-                        })),
-                        anchor_bounds: self.menu_button_bounds(cx),
-                        theme_item_bounds: Some(Rc::clone(&self.theme_menu_item_bounds)),
-                    },
-                ))
+                Some(self.render_main_menu_popup(viewport_size, cx))
             }
             Some(OverlayLayer::ProjectPicker) => {
-                let picker_sessions = self.build_project_picker_sessions();
-                let weak_pk_act = cx.entity().downgrade();
-                let weak_pk_dismiss = cx.entity().downgrade();
-                let weak_pk_hover = cx.entity().downgrade();
-                let picker_fallback = self.project_picker_input.read(cx).state().clone();
-                Some(render_project_picker_popup_interactive(
-                    &picker_sessions,
-                    &self.workspace_store,
-                    &picker_fallback,
-                    self.project_picker_show_selection
-                        .then_some(self.project_picker_selected_index),
-                    viewport_size,
-                    &self.theme,
-                    ProjectPickerCallbacks {
-                        on_action: Some(Rc::new(move |action, _window, cx| {
-                            let _ = weak_pk_act.update(cx, |shell, cx| {
-                                shell.dispatch_action(action.clone(), cx);
-                            });
-                        })),
-                        on_dismiss: Some(Rc::new(move |_window, cx| {
-                            let _ = weak_pk_dismiss.update(cx, |shell, cx| {
-                                shell.dispatch_action(AppAction::CloseProjectPicker, cx);
-                            });
-                        })),
-                        on_hover_index: Some(Rc::new(move |hovered_idx, _window, cx| {
-                            let _ = weak_pk_hover.update(cx, |shell, cx| {
-                                if let Some(idx) = hovered_idx {
-                                    shell.project_picker_selected_index = idx;
-                                }
-                                if shell.project_picker_show_selection {
-                                    shell.project_picker_show_selection = false;
-                                    cx.notify();
-                                }
-                            });
-                        })),
-                        on_search_paint: None,
-                        search_input_entity: Some(self.project_picker_input.clone()),
-                        anchor_bounds: self.project_button_bounds(cx),
-                    },
-                ))
+                Some(self.render_project_picker_popup(viewport_size, cx))
             }
             Some(OverlayLayer::SourceSwitcher) => self.active_session().map(|session| {
                 let active_containers = self.build_active_container_sessions();
@@ -828,35 +759,12 @@ impl GpuiShellRoot {
         changed
     }
 
-    /// Switches the active theme in both the shared `uwu_ui_core::theme` registry and this shell instance,
-    /// triggering a GPUI re-render if `id` exists.
+    /// Switches the active theme in both the shared `uwu_ui_core::theme` registry and global GPUI state,
+    /// triggering a re-render across all views, modals, and inputs that read `cx.theme()`.
     pub fn set_theme(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         if let Some(gpui_theme) = switch_gpui_theme(id) {
             cx.set_global(GlobalGpuiTheme(gpui_theme.clone()));
-            self.theme = gpui_theme.clone();
-            match self.active_modal {
-                Some(ActiveModal::About(ref modal)) => {
-                    let t = gpui_theme;
-                    modal.update(cx, |m, cx| m.update_theme(t, cx));
-                }
-                Some(ActiveModal::Launch(ref modal)) => {
-                    let t = gpui_theme;
-                    modal.update(cx, |m, cx| m.update_theme(t, cx));
-                }
-                Some(ActiveModal::Columns(ref modal)) => {
-                    let t = gpui_theme;
-                    modal.update(cx, |m, cx| m.update_theme(t, cx));
-                }
-                Some(ActiveModal::Keymap(ref modal)) => {
-                    let t = gpui_theme;
-                    modal.update(cx, |m, cx| m.update_theme(t, cx));
-                }
-                Some(ActiveModal::Remote(ref modal)) => {
-                    let t = gpui_theme;
-                    modal.update(cx, |m, cx| m.update_theme(t, cx));
-                }
-                None => {}
-            }
+            self.theme = gpui_theme;
             cx.notify();
             true
         } else {

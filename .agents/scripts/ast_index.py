@@ -40,9 +40,7 @@ CRATE_TIERS: Dict[str, Tuple[int, str]] = {
     "uwu-core-keymap": (3, "Tier 3: Workspace & Keymap"),
     "uwu-ui-core": (3, "Tier 3: Workspace & Keymap"),
     "uwu-cli": (4, "Tier 4: Presentation & Binaries"),
-    "uwu-ui-gui": (4, "Tier 4: Presentation & Binaries"),
     "uwu-ui-gpui": (4, "Tier 4: Presentation & Binaries"),
-    "uwu-ui-conformance": (4, "Tier 4: Presentation & Binaries"),
     "uwu-cli-agent": (4, "Tier 4: Presentation & Binaries"),
     "uwu-benchmarks": (4, "Tier 4: Presentation & Binaries"),
 }

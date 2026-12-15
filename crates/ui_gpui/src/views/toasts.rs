@@ -192,11 +192,6 @@ pub fn build_buffer_overflow_toast(session: &GuiSession) -> Option<ToastItem> {
     })
 }
 
-/// Renders the bottom-right toast stack (oldest visible at top, newest at bottom, `8px` spacing).
-pub fn render_toast_stack(items: &[ToastItem], theme: &GpuiTheme) -> AnyElement {
-    render_toast_stack_interactive(items, theme, None, None)
-}
-
 /// Renders the interactive bottom-right toast stack with wired action/dismiss click handlers
 /// and horizontal `max_w` clamping to prevent overflow on narrow windows.
 pub fn render_toast_stack_interactive(

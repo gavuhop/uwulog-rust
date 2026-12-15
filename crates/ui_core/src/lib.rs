@@ -1,4 +1,4 @@
-//! UI-agnostic presentation core shared between `uwu-ui-gui` (`egui`) and `uwu-ui-gpui` (`gpui`).
+//! UI-agnostic presentation core powering `uwu-ui-gpui` (`gpui`).
 
 pub mod actions;
 pub mod animation;

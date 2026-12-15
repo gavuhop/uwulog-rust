@@ -1,6 +1,6 @@
 //! UI-agnostic 8-bit RGBA color representation and color manipulation utilities.
 
-/// Compact 4-byte RGBA color value independent of any UI framework (`egui` or `gpui`).
+/// Compact 4-byte RGBA color value independent of any UI framework.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Rgba8(pub [u8; 4]);
 

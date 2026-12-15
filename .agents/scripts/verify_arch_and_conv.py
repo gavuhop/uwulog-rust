@@ -12,7 +12,7 @@ Checks:
      - Zero-lookup `BatchColumns` discipline (`.column_by_name(` forbidden outside single-lookup resolvers)
   2. Conventions (Diff-Aware Ratchet + Advisory Warnings, or all Errors with `--strict`):
      - Runtime `.unwrap()` / `.expect(` outside `#[cfg(test)]`
-     - Hardcoded `Color32::from_rgb*` in `ui_gui/src/views` & `components` outside `theme/` & `window_controls/`
+     - Hardcoded `gpui::rgb` / `gpui::rgba` in `ui_gpui/src/views` & `components` outside `theme/` & `window_controls/`
      - Blocking `std::thread::sleep` in async/UI paths outside tests
      - `std::sync::{Mutex, RwLock}` in `core_engine` instead of `parking_lot`
      - Any new violation on git-modified lines or exceeding `BASELINE_WARNING_BUDGET` fails immediately.
@@ -317,7 +317,7 @@ def check_invariants_and_conventions(repo_root: Path) -> Tuple[List[str], List[d
                 continue
             if t0.kind == "PUNCT" and t0.text == "." and t1.kind == "IDENT" and t1.text in ("unwrap", "expect"):
                 if t2.kind == "PUNCT" and t2.text == "(":
-                    if rel == "crates/ui_gui/src/main.rs" and t1.text == "expect":
+                    if rel == "crates/ui_gpui/src/main.rs" and t1.text == "expect":
                         continue
                     snippet = lines[t0.line - 1].strip() if 0 < t0.line <= len(lines) else ""
                     msg = f"Runtime `.{t1.text}()` outside #[cfg(test)]: {snippet[:100]}"
@@ -359,8 +359,8 @@ def check_invariants_and_conventions(repo_root: Path) -> Tuple[List[str], List[d
                             "message": msg,
                         })
 
-        # 4c. Scan hardcoded Color32::from_rgb* in ui_gui views/components outside theme/ & window_controls/
-        if rel.startswith("crates/ui_gui/src/views/") or rel.startswith("crates/ui_gui/src/components/"):
+        # 4c. Scan hardcoded gpui::rgb/rgba in ui_gpui views/components outside theme/ & window_controls/
+        if rel.startswith("crates/ui_gpui/src/views/") or rel.startswith("crates/ui_gpui/src/components/"):
             if "/window_controls/" not in rel:
                 for line_no, line_txt in enumerate(lines, start=1):
                     if in_test_block(line_no):
@@ -368,8 +368,8 @@ def check_invariants_and_conventions(repo_root: Path) -> Tuple[List[str], List[d
                     stripped = line_txt.strip()
                     if stripped.startswith("//"):
                         continue
-                    if "Color32::from_rgb" in stripped:
-                        msg = f"Hardcoded Color32::from_rgb* outside theme/: {stripped[:100]}"
+                    if "gpui::rgb(" in stripped or "gpui::rgba(" in stripped:
+                        msg = f"Hardcoded gpui::rgb/rgba outside theme/: {stripped[:100]}"
                         if is_newly_modified(rel, line_no):
                             errors.append(f"[new-code:ui-theme-tokens] {rel}:L{line_no} — {msg}")
                         else:

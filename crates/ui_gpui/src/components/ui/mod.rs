@@ -20,8 +20,7 @@ pub use button::{
 pub use card::{render_card, render_titled_card, Card};
 pub use input::{
     sanitize_single_line_text, tokenize_filter_dsl, DslHighlightSpan, DslTokenKind,
-    PaintedLineMetrics, TextInput, TextInputEntity, TextInputEvent, TextInputLineElement,
-    TextInputPaintHandler, TextInputState,
+    PaintedLineMetrics, TextInputEntity, TextInputEvent, TextInputLineElement, TextInputState,
 };
 pub use label::{Headline, Label, LabelColor, LabelSize, LineHeightStyle};
 pub use list_item::{ListItem, ListSeparator, ListSubHeader, ScrollableList, LIST_ITEM_HEIGHT};

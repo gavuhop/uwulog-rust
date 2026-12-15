@@ -2,14 +2,14 @@
 
 use crate::components::ui::card::Card;
 use crate::components::ui::{
-    AppButton, ButtonVariant, IconButton, ListItem, ModalContainer, ScrollableList, TextInput,
-    TextInputEntity, TextInputEvent, TextInputPaintHandler, TextInputState,
+    AppButton, ButtonVariant, IconButton, ListItem, ModalContainer, ScrollableList,
+    TextInputEntity, TextInputEvent,
 };
-use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
+use crate::theme::{ui_rem, ActiveTheme, GpuiTheme, StyledTypography};
 use gpui::{
-    canvas, div, px, transparent_black, AnyElement, App, AppContext, Context, Entity, EventEmitter,
+    canvas, div, px, transparent_black, App, AppContext, Context, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Window,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,39 +17,13 @@ use std::time::Instant;
 use uwu_core_keymap::{KeyAction, KeyContext, KeymapManager};
 use uwu_icons::{gpui_svg, IconName};
 use uwu_ui_core::animation::{Point2D, Rect2D};
-use uwu_ui_core::state::{ColumnItem, ColumnModalDraft, ColumnState};
+use uwu_ui_core::state::{ColumnItem, ColumnModalDraft};
 
 const MODAL_DRAG_START_THRESHOLD_PX: f32 = 4.0;
 const MODAL_ROW_HEIGHT_PX: f32 = 32.0;
 
-/// Callback invoked when a column's visibility checkbox/row is toggled.
-pub type ColumnToggleCallback = Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>;
-/// Callback invoked when bulk visibility changes (e.g. Master Toggle).
-pub type ColumnBulkVisibilityCallback = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
-/// Callback invoked when the user presses down on a column row (`(col_idx, pointer_y)`).
-pub type ColumnDragStartCallback = Rc<dyn Fn(usize, f32, &mut Window, &mut App) + 'static>;
-/// Simple action callback for Clear Filter, Reset Defaults, Apply, or Cancel.
-pub type ColumnModalActionCallback = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
-
 /// Shared cell storing painted `(col_idx, min_y, max_y)` row spans for live pointer drag-reorder.
 pub type ColumnRowSpansCell = Rc<RefCell<Vec<(usize, f32, f32)>>>;
-
-/// Callbacks wired into [`render_columns_modal_interactive`].
-#[derive(Default)]
-pub struct ColumnsModalCallbacks {
-    pub on_filter_paint: Option<TextInputPaintHandler>,
-    pub filter_input_entity: Option<gpui::Entity<TextInputEntity>>,
-    pub on_clear_filter: Option<ColumnModalActionCallback>,
-    pub on_toggle_column: Option<ColumnToggleCallback>,
-    pub on_set_filtered_visibility: Option<ColumnBulkVisibilityCallback>,
-    pub on_drag_start: Option<ColumnDragStartCallback>,
-    pub row_y_spans: Option<ColumnRowSpansCell>,
-    pub now: Option<Instant>,
-    pub rem_scale: Option<f32>,
-    pub on_reset_defaults: Option<ColumnModalActionCallback>,
-    pub on_apply: Option<ColumnModalActionCallback>,
-    pub on_cancel: Option<ColumnModalActionCallback>,
-}
 
 /// Returns indices of columns in `draft` matching `draft.filter_query` (case-insensitive substring).
 pub fn filter_column_draft_indices(draft: &ColumnModalDraft) -> Vec<usize> {
@@ -191,372 +165,6 @@ fn check_and_apply_modal_swap_at(
     true
 }
 
-/// Renders the stateless Columns modal (used for tests and fallback overlays).
-pub fn render_columns_modal(
-    columns: &ColumnState,
-    keymap: &KeymapManager,
-    theme: &GpuiTheme,
-) -> AnyElement {
-    let fallback_draft = ColumnModalDraft {
-        columns: columns.columns.clone(),
-        ..Default::default()
-    };
-    let draft = columns.draft.as_ref().unwrap_or(&fallback_draft);
-    let filter_input = TextInputState::new(draft.filter_query.clone());
-    render_columns_modal_interactive(
-        draft,
-        &filter_input,
-        keymap,
-        None,
-        theme,
-        ColumnsModalCallbacks::default(),
-    )
-}
-
-/// Renders the interactive pure GPUI Columns visibility & ordering modal with filter input,
-/// Show All / Hide All / Master Toggle, draggable & reorderable column rows, Reset Defaults,
-/// Cancel, and Apply buttons.
-pub fn render_columns_modal_interactive(
-    draft: &ColumnModalDraft,
-    filter_input: &TextInputState,
-    keymap: &KeymapManager,
-    viewport_size: Option<(f32, f32)>,
-    theme: &GpuiTheme,
-    callbacks: ColumnsModalCallbacks,
-) -> AnyElement {
-    let prev_spans = callbacks
-        .row_y_spans
-        .as_ref()
-        .map(|spans| {
-            let mut guard = spans.borrow_mut();
-            let cloned = guard.clone();
-            guard.clear();
-            cloned
-        })
-        .unwrap_or_default();
-    let now = callbacks.now.unwrap_or_else(Instant::now);
-
-    let matching_indices = filter_column_draft_indices(draft);
-    let matching_count = matching_indices.len();
-    let total_cols = draft.columns.len();
-    let visible_matching = matching_indices
-        .iter()
-        .filter(|&&i| draft.columns.get(i).is_some_and(|c| c.visible))
-        .count();
-    let total_visible = draft.columns.iter().filter(|c| c.visible).count();
-    let all_matching_visible = matching_count > 0 && visible_matching == matching_count;
-    let is_partial = !all_matching_visible && visible_matching > 0;
-    let has_filter = !draft.filter_query.trim().is_empty();
-
-    // 1. Search filter bar
-    let mut filter_box = TextInput::new("columns-modal-filter-input")
-        .placeholder("Filter column keys...")
-        .leading_icon(IconName::MagnifyingGlass)
-        .bordered()
-        .height(26.0);
-    if let Some(paint_cb) = callbacks.on_filter_paint {
-        filter_box = filter_box.on_paint(paint_cb);
-    }
-
-    let filter_el = if let Some(entity) = callbacks.filter_input_entity {
-        entity.into_any_element()
-    } else {
-        filter_box.render(filter_input, true, theme)
-    };
-
-    let mut search_row = div()
-        .w_full()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .child(filter_el);
-
-    if !draft.filter_query.is_empty() {
-        let mut clear_btn =
-            IconButton::new("columns-modal-clear-filter", IconName::Close).size(24.0);
-        if let Some(ref cb) = callbacks.on_clear_filter {
-            let cb = Rc::clone(cb);
-            clear_btn = clear_btn.on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                cb(window, cx);
-            });
-        }
-        search_row = search_row.child(clear_btn.render(theme));
-    }
-
-    // 2. Master Toggle header row with visible count badge
-    let visible_count_badge = div()
-        .text_ui()
-        .text_color(theme.status.info)
-        .flex_shrink_0()
-        .child(if has_filter {
-            format!("{visible_matching}/{matching_count} filtered ({total_visible} total)")
-        } else {
-            format!("{total_visible}/{total_cols} visible")
-        });
-
-    let master_label = if has_filter {
-        if all_matching_visible {
-            "Untick all filtered"
-        } else {
-            "Tick all filtered"
-        }
-    } else if all_matching_visible {
-        "Untick all columns"
-    } else {
-        "Tick all columns"
-    };
-
-    let master_checkbox = div()
-        .w(ui_rem(16.0))
-        .h(ui_rem(16.0))
-        .rounded(px(3.0))
-        .border_1()
-        .border_color(if all_matching_visible || is_partial {
-            theme.text.accent
-        } else {
-            theme.text.muted
-        })
-        .bg(if all_matching_visible || is_partial {
-            theme.text.accent
-        } else {
-            transparent_black()
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .when(all_matching_visible, |el| {
-            el.child(
-                gpui_svg(IconName::Check)
-                    .size(ui_rem(11.0))
-                    .text_color(theme.surfaces.base),
-            )
-        })
-        .when(is_partial, |el| {
-            el.child(
-                gpui_svg(IconName::Dash)
-                    .size(ui_rem(11.0))
-                    .text_color(theme.surfaces.base),
-            )
-        });
-
-    let mut master_row = ListItem::new("columns-modal-master-toggle")
-        .debug_selector("columns-modal-master-toggle")
-        .height(ui_rem(30.0))
-        .px(px(8.0))
-        .gap(px(8.0))
-        .bg(theme.surfaces.surface0)
-        .start_slot(master_checkbox)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_ui()
-                .text_color(if all_matching_visible || is_partial {
-                    theme.text.primary
-                } else {
-                    theme.text.muted
-                })
-                .child(master_label),
-        )
-        .end_slot(visible_count_badge);
-
-    if let Some(ref cb) = callbacks.on_set_filtered_visibility {
-        let cb = Rc::clone(cb);
-        let next_visible = !all_matching_visible;
-        master_row = master_row.on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            cb(next_visible, window, cx);
-        });
-    }
-
-    let rem_scale = callbacks
-        .rem_scale
-        .filter(|s| s.is_finite() && *s > 0.0)
-        .unwrap_or(1.0);
-    let modal_max_h = 580.0 * rem_scale;
-    let list_max_h = viewport_size
-        .map(|(_, vh)| (vh - 290.0 * rem_scale).clamp(110.0, 310.0 * rem_scale))
-        .unwrap_or(310.0 * rem_scale);
-
-    // 3. Scrollable list of column rows
-    let mut list_col = ScrollableList::new("columns-modal-list-scroll", px(list_max_h));
-
-    if matching_indices.is_empty() {
-        list_col = list_col.child(
-            div()
-                .w_full()
-                .py(px(18.0))
-                .text_center()
-                .text_size(ui_rem(12.0))
-                .text_color(theme.text.muted)
-                .child("No columns matching filter."),
-        );
-    } else {
-        for (match_pos, &col_idx) in matching_indices.iter().enumerate() {
-            let Some(col) = draft.columns.get(col_idx) else {
-                continue;
-            };
-            let mut row = build_column_row_item(col_idx, col, theme);
-
-            if let Some(ref drag_cb) = callbacks.on_drag_start {
-                let drag_cb = Rc::clone(drag_cb);
-                row = row.on_mouse_down(move |ev, window, cx| {
-                    cx.stop_propagation();
-                    drag_cb(col_idx, f32::from(ev.position.y), window, cx);
-                });
-            } else if let Some(ref toggle_cb) = callbacks.on_toggle_column {
-                let toggle_cb = Rc::clone(toggle_cb);
-                row = row.on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    toggle_cb(col_idx, window, cx);
-                });
-            }
-
-            let anim_offset_y = prev_spans
-                .get(match_pos)
-                .map(|&(_, logical_min_y, _)| {
-                    compute_modal_row_anim_offset_y(draft, &col.name, logical_min_y, now)
-                })
-                .unwrap_or(0.0);
-
-            let mut slot = div()
-                .relative()
-                .w_full()
-                .h(ui_rem(MODAL_ROW_HEIGHT_PX))
-                .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .when(anim_offset_y.abs() > 0.01, |el| el.top(px(anim_offset_y)))
-                        .child(row.render(theme)),
-                );
-
-            if let Some(ref spans_cell) = callbacks.row_y_spans {
-                let spans_cell = Rc::clone(spans_cell);
-                slot = slot.child(
-                    canvas(
-                        move |bounds, _window, _cx| {
-                            let min_y = f32::from(bounds.top());
-                            let max_y = f32::from(bounds.bottom());
-                            spans_cell.borrow_mut().push((col_idx, min_y, max_y));
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                );
-            }
-
-            list_col = list_col.child(slot);
-        }
-    }
-
-    let columns_card = Card::new(
-        div()
-            .w_full()
-            .flex_shrink(1.0)
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .pt(px(2.0))
-            .child(
-                div()
-                    .w_full()
-                    .flex_shrink_0()
-                    .child(master_row.render(theme)),
-            )
-            .child(list_col.render()),
-    )
-    .title("Columns List (Drag rows to reorder)")
-    .flex_fill()
-    .render(theme);
-
-    let body = div()
-        .w_full()
-        .flex_shrink(1.0)
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(search_row)
-        .child(columns_card)
-        .into_any_element();
-
-    let mut reset_btn = AppButton::new("columns-modal-reset-btn")
-        .label("Reset Defaults")
-        .icon(IconName::Restart)
-        .variant(ButtonVariant::Default);
-    if let Some(ref cb) = callbacks.on_reset_defaults {
-        let cb = Rc::clone(cb);
-        reset_btn = reset_btn.on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            cb(window, cx);
-        });
-    }
-
-    let mut cancel_btn = AppButton::new("columns-modal-cancel-btn")
-        .label("Cancel")
-        .variant(ButtonVariant::Default);
-    if let Some(ref cb) = callbacks.on_cancel {
-        let cb = Rc::clone(cb);
-        cancel_btn = cancel_btn.on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            cb(window, cx);
-        });
-    }
-
-    let confirm_hint = keymap
-        .get_label_str(&KeyAction::ConfirmSelection, KeyContext::Modal)
-        .unwrap_or("Enter");
-    let mut apply_btn = AppButton::new("columns-modal-apply-btn")
-        .label(format!("Apply & Done ({confirm_hint})"))
-        .icon(IconName::Check)
-        .variant(ButtonVariant::Success);
-    if let Some(ref cb) = callbacks.on_apply {
-        let cb = Rc::clone(cb);
-        apply_btn = apply_btn.on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            cb(window, cx);
-        });
-    }
-
-    let footer = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(reset_btn.render(theme))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(cancel_btn.render(theme))
-                .child(apply_btn.render(theme)),
-        )
-        .into_any_element();
-
-    let mut modal = ModalContainer::new("columns-modal-window", "Table Columns & Ordering")
-        .subtitle("Drag any row to reorder. Click to show/hide.")
-        .width(560.0)
-        .max_height(modal_max_h);
-    if let Some((vw, vh)) = viewport_size {
-        modal = modal.viewport_size(vw, vh);
-    }
-    if let Some(cb) = callbacks.on_cancel {
-        modal = modal.on_dismiss(move |window, cx| cb(window, cx));
-    }
-
-    modal.render(theme, body, Some(footer))
-}
-
 fn build_column_row_item(col_idx: usize, col: &ColumnItem, theme: &GpuiTheme) -> ListItem {
     let checkbox = div()
         .w(ui_rem(16.0))
@@ -645,7 +253,6 @@ pub struct ColumnsModal {
     /// moves `>= MODAL_DRAG_START_THRESHOLD_PX`, or toggles visibility if released without dragging.
     pending_press: Option<(usize, f32)>,
     keymap: KeymapManager,
-    theme: GpuiTheme,
     focus_handle: FocusHandle,
 }
 
@@ -654,12 +261,11 @@ impl ColumnsModal {
         draft: ColumnModalDraft,
         reset_columns: Vec<ColumnItem>,
         keymap: KeymapManager,
-        theme: GpuiTheme,
         cx: &mut Context<Self>,
     ) -> Self {
         let initial_query = draft.filter_query.clone();
         let filter_input = cx.new(|cx| {
-            let mut e = TextInputEntity::new("columns-modal-filter-input", theme.clone(), cx)
+            let mut e = TextInputEntity::new("columns-modal-filter-input", cx)
                 .with_placeholder("Filter column keys...")
                 .with_leading_icon(IconName::MagnifyingGlass)
                 .with_bordered(true)
@@ -685,13 +291,17 @@ impl ColumnsModal {
             row_spans: Rc::new(RefCell::new(Vec::new())),
             pending_press: None,
             keymap,
-            theme,
             focus_handle: cx.focus_handle(),
         }
     }
 
     pub fn draft(&self) -> &ColumnModalDraft {
         &self.draft
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draft_mut(&mut self) -> &mut ColumnModalDraft {
+        &mut self.draft
     }
 
     pub fn is_dragging(&self) -> bool {
@@ -708,13 +318,6 @@ impl ColumnsModal {
 
     pub fn is_focus_handle(&self, handle: &FocusHandle, cx: &App) -> bool {
         self.focus_handle == *handle || self.filter_input.read(cx).focus_handle(cx) == *handle
-    }
-
-    pub fn update_theme(&mut self, theme: GpuiTheme, cx: &mut Context<Self>) {
-        self.theme = theme.clone();
-        self.filter_input
-            .update(cx, |input, cx| input.set_theme(theme, cx));
-        cx.notify();
     }
 
     pub fn update_keymap(&mut self, keymap: KeymapManager, cx: &mut Context<Self>) {
@@ -859,87 +462,306 @@ impl Render for ColumnsModal {
             window.request_animation_frame();
         }
 
+        let prev_spans = {
+            let mut guard = self.row_spans.borrow_mut();
+            let cloned = guard.clone();
+            guard.clear();
+            cloned
+        };
+
         let vp = window.viewport_size();
-        let viewport_size = Some((f32::from(vp.width), f32::from(vp.height)));
+        let vw = f32::from(vp.width);
+        let vh = f32::from(vp.height);
         let rem_scale = (f32::from(window.rem_size()) / 16.0).clamp(0.5, 3.0);
-        let filter_fallback = self.filter_input.read(cx).state().clone();
+        let theme = cx.theme();
 
-        let weak_clear = cx.entity().downgrade();
-        let weak_toggle = cx.entity().downgrade();
-        let weak_bulk = cx.entity().downgrade();
-        let weak_drag = cx.entity().downgrade();
-        let weak_reset = cx.entity().downgrade();
-        let weak_apply = cx.entity().downgrade();
-        let weak_cancel = cx.entity().downgrade();
+        let matching_indices = filter_column_draft_indices(&self.draft);
+        let matching_count = matching_indices.len();
+        let total_cols = self.draft.columns.len();
+        let visible_matching = matching_indices
+            .iter()
+            .filter(|&&i| self.draft.columns.get(i).is_some_and(|c| c.visible))
+            .count();
+        let total_visible = self.draft.columns.iter().filter(|c| c.visible).count();
+        let all_matching_visible = matching_count > 0 && visible_matching == matching_count;
+        let is_partial = !all_matching_visible && visible_matching > 0;
+        let has_filter = !self.draft.filter_query.trim().is_empty();
 
-        let modal = render_columns_modal_interactive(
-            &self.draft,
-            &filter_fallback,
-            &self.keymap,
-            viewport_size,
-            &self.theme,
-            ColumnsModalCallbacks {
-                on_filter_paint: None,
-                filter_input_entity: Some(self.filter_input.clone()),
-                on_clear_filter: Some(Rc::new(move |_window, cx| {
-                    let _ = weak_clear.update(cx, |this, cx| {
-                        this.filter_input.update(cx, |input, cx| input.clear(cx));
-                        this.draft.filter_query.clear();
-                        this.draft.animations.reset();
-                        cx.notify();
-                    });
-                })),
-                on_toggle_column: Some(Rc::new(move |idx, _window, cx| {
-                    let _ = weak_toggle.update(cx, |this, cx| {
-                        if let Some(col) = this.draft.columns.get_mut(idx) {
-                            col.visible = !col.visible;
-                            cx.notify();
-                        }
-                    });
-                })),
-                on_set_filtered_visibility: Some(Rc::new(move |visible, _window, cx| {
-                    let _ = weak_bulk.update(cx, |this, cx| {
-                        let matching = filter_column_draft_indices(&this.draft);
-                        for idx in matching {
-                            if let Some(col) = this.draft.columns.get_mut(idx) {
-                                col.visible = visible;
-                            }
-                        }
-                        cx.notify();
-                    });
-                })),
-                on_drag_start: Some(Rc::new(move |idx, pointer_y, _window, cx| {
-                    let _ = weak_drag.update(cx, |this, cx| {
-                        this.pending_press = Some((idx, pointer_y));
+        // 1. Search filter bar
+        let mut search_row = div()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(self.filter_input.clone());
+
+        if !self.draft.filter_query.is_empty() {
+            let clear_btn = IconButton::new("columns-modal-clear-filter", IconName::Close)
+                .size(24.0)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.filter_input.update(cx, |input, cx| input.clear(cx));
+                    this.draft.filter_query.clear();
+                    this.draft.animations.reset();
+                    cx.notify();
+                }));
+            search_row = search_row.child(clear_btn.render(&theme));
+        }
+
+        // 2. Master Toggle header row with visible count badge
+        let visible_count_badge = div()
+            .text_ui()
+            .text_color(theme.status.info)
+            .flex_shrink_0()
+            .child(if has_filter {
+                format!("{visible_matching}/{matching_count} filtered ({total_visible} total)")
+            } else {
+                format!("{total_visible}/{total_cols} visible")
+            });
+
+        let master_label = if has_filter {
+            if all_matching_visible {
+                "Untick all filtered"
+            } else {
+                "Tick all filtered"
+            }
+        } else if all_matching_visible {
+            "Untick all columns"
+        } else {
+            "Tick all columns"
+        };
+
+        let master_checkbox = div()
+            .w(ui_rem(16.0))
+            .h(ui_rem(16.0))
+            .rounded(px(3.0))
+            .border_1()
+            .border_color(if all_matching_visible || is_partial {
+                theme.text.accent
+            } else {
+                theme.text.muted
+            })
+            .bg(if all_matching_visible || is_partial {
+                theme.text.accent
+            } else {
+                transparent_black()
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .when(all_matching_visible, |el| {
+                el.child(
+                    gpui_svg(IconName::Check)
+                        .size(ui_rem(11.0))
+                        .text_color(theme.surfaces.base),
+                )
+            })
+            .when(is_partial, |el| {
+                el.child(
+                    gpui_svg(IconName::Dash)
+                        .size(ui_rem(11.0))
+                        .text_color(theme.surfaces.base),
+                )
+            });
+
+        let next_visible = !all_matching_visible;
+        let master_row = ListItem::new("columns-modal-master-toggle")
+            .debug_selector("columns-modal-master-toggle")
+            .height(ui_rem(30.0))
+            .px(px(8.0))
+            .gap(px(8.0))
+            .bg(theme.surfaces.surface0)
+            .start_slot(master_checkbox)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_ui()
+                    .text_color(if all_matching_visible || is_partial {
+                        theme.text.primary
+                    } else {
+                        theme.text.muted
+                    })
+                    .child(master_label),
+            )
+            .end_slot(visible_count_badge)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let matching = filter_column_draft_indices(&this.draft);
+                for idx in matching {
+                    if let Some(col) = this.draft.columns.get_mut(idx) {
+                        col.visible = next_visible;
+                    }
+                }
+                cx.notify();
+            }));
+
+        let modal_max_h = 580.0 * rem_scale;
+        let list_max_h = (vh - 290.0 * rem_scale).clamp(110.0, 310.0 * rem_scale);
+
+        // 3. Scrollable list of column rows
+        let mut list_col = ScrollableList::new("columns-modal-list-scroll", px(list_max_h));
+
+        if matching_indices.is_empty() {
+            list_col = list_col.child(
+                div()
+                    .w_full()
+                    .py(px(18.0))
+                    .text_center()
+                    .text_size(ui_rem(12.0))
+                    .text_color(theme.text.muted)
+                    .child("No columns matching filter."),
+            );
+        } else {
+            for (match_pos, &col_idx) in matching_indices.iter().enumerate() {
+                let Some(col) = self.draft.columns.get(col_idx) else {
+                    continue;
+                };
+                let row = build_column_row_item(col_idx, col, &theme).on_mouse_down(cx.listener(
+                    move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.pending_press = Some((col_idx, f32::from(ev.position.y)));
                         this.draft.dragged_index = None;
                         cx.notify();
-                    });
-                })),
-                row_y_spans: Some(Rc::clone(&self.row_spans)),
-                now: Some(now),
-                rem_scale: Some(rem_scale),
-                on_reset_defaults: Some(Rc::new(move |_window, cx| {
-                    let _ = weak_reset.update(cx, |this, cx| {
-                        this.draft.columns = this.reset_columns.clone();
-                        this.draft.did_reset = true;
-                        this.draft.dragged_index = None;
-                        this.draft.animations.reset();
-                        this.pending_press = None;
-                        cx.notify();
-                    });
-                })),
-                on_apply: Some(Rc::new(move |_window, cx| {
-                    let _ = weak_apply.update(cx, |this, cx| {
-                        cx.emit(ColumnsModalEvent::Apply(this.draft.columns.clone()));
-                    });
-                })),
-                on_cancel: Some(Rc::new(move |_window, cx| {
-                    let _ = weak_cancel.update(cx, |_this, cx| {
-                        cx.emit(ColumnsModalEvent::Cancel);
-                    });
-                })),
-            },
-        );
+                    },
+                ));
+
+                let anim_offset_y = prev_spans
+                    .get(match_pos)
+                    .map(|&(_, logical_min_y, _)| {
+                        compute_modal_row_anim_offset_y(&self.draft, &col.name, logical_min_y, now)
+                    })
+                    .unwrap_or(0.0);
+
+                let spans_cell = Rc::clone(&self.row_spans);
+                let slot = div()
+                    .relative()
+                    .w_full()
+                    .h(ui_rem(MODAL_ROW_HEIGHT_PX))
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .when(anim_offset_y.abs() > 0.01, |el| el.top(px(anim_offset_y)))
+                            .child(row.render(&theme)),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _window, _cx| {
+                                let min_y = f32::from(bounds.top());
+                                let max_y = f32::from(bounds.bottom());
+                                spans_cell.borrow_mut().push((col_idx, min_y, max_y));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    );
+
+                list_col = list_col.child(slot);
+            }
+        }
+
+        let columns_card = Card::new(
+            div()
+                .w_full()
+                .flex_shrink(1.0)
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .pt(px(2.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex_shrink_0()
+                        .child(master_row.render(&theme)),
+                )
+                .child(list_col.render()),
+        )
+        .title("Columns List (Drag rows to reorder)")
+        .flex_fill()
+        .render(&theme);
+
+        let body = div()
+            .w_full()
+            .flex_shrink(1.0)
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(search_row)
+            .child(columns_card)
+            .into_any_element();
+
+        let reset_btn = AppButton::new("columns-modal-reset-btn")
+            .label("Reset Defaults")
+            .icon(IconName::Restart)
+            .variant(ButtonVariant::Default)
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.draft.columns = this.reset_columns.clone();
+                this.draft.did_reset = true;
+                this.draft.dragged_index = None;
+                this.draft.animations.reset();
+                this.pending_press = None;
+                cx.notify();
+            }));
+
+        let cancel_btn = AppButton::new("columns-modal-cancel-btn")
+            .label("Cancel")
+            .variant(ButtonVariant::Default)
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(ColumnsModalEvent::Cancel);
+            }));
+
+        let confirm_hint = self
+            .keymap
+            .get_label_str(&KeyAction::ConfirmSelection, KeyContext::Modal)
+            .unwrap_or("Enter");
+        let apply_btn = AppButton::new("columns-modal-apply-btn")
+            .label(format!("Apply & Done ({confirm_hint})"))
+            .icon(IconName::Check)
+            .variant(ButtonVariant::Success)
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(ColumnsModalEvent::Apply(this.draft.columns.clone()));
+            }));
+
+        let footer = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(reset_btn.render(&theme))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(cancel_btn.render(&theme))
+                    .child(apply_btn.render(&theme)),
+            )
+            .into_any_element();
+
+        let entity = cx.entity().downgrade();
+        let modal = ModalContainer::new("columns-modal-window", "Table Columns & Ordering")
+            .subtitle("Drag any row to reorder. Click to show/hide.")
+            .width(560.0)
+            .max_height(modal_max_h)
+            .viewport_size(vw, vh)
+            .on_dismiss(move |_, cx| {
+                let _ = entity.update(cx, |_, cx| {
+                    cx.emit(ColumnsModalEvent::Cancel);
+                });
+            })
+            .render(&theme, body, Some(footer));
 
         let mut root = div()
             .absolute()
@@ -994,9 +816,7 @@ impl<T> FluentWhen for T {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::core_theme_to_gpui;
     use uwu_ui_core::state::ColumnItem;
-    use uwu_ui_core::theme::presets;
 
     #[test]
     fn columns_filter_and_threshold_swap_behaves_deterministically() {
@@ -1058,10 +878,6 @@ mod tests {
         ));
         assert_eq!(draft.columns[0].name, "timestamp");
         assert_eq!(draft.dragged_index, Some(0));
-
-        let theme = core_theme_to_gpui(&presets::nord_dimmed());
-        let keymap = KeymapManager::new();
-        let _el = render_columns_modal(&ColumnState::default(), &keymap, &theme);
     }
 
     #[test]

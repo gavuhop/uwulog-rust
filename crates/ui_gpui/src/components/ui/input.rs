@@ -1,16 +1,16 @@
 //! Pure GPUI TextInput primitive with UTF-8/IME-safe editing & Filter DSL syntax highlighting.
 
 use crate::theme::{
-    buffer_font, ui_font, ui_rem, GlobalGpuiTheme, GpuiTheme, StyledTypography, FONT_SIZE_BUFFER,
+    buffer_font, ui_font, ui_rem, ActiveTheme, GpuiTheme, StyledTypography, FONT_SIZE_BUFFER,
     FONT_SIZE_PRIMARY,
 };
 use gpui::{
-    canvas, div, fill, point, px, relative, size, transparent_black, AnyElement, App, Bounds,
-    ClickEvent, ClipboardItem, ContentMask, Context, Element, ElementId, ElementInputHandler,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
-    InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ShapedLine, SharedString,
-    StatefulInteractiveElement, Style, Styled, TextAlign, TextRun, UTF16Selection, Window,
+    canvas, div, fill, point, px, relative, size, transparent_black, App, Bounds, ClipboardItem,
+    ContentMask, Context, Element, ElementId, ElementInputHandler, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, InspectorElementId,
+    InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, ShapedLine, SharedString, Style, Styled,
+    TextAlign, TextRun, UTF16Selection, Window,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -26,13 +26,6 @@ pub fn sanitize_single_line_text(text: &str) -> String {
         })
         .collect()
 }
-
-/// Click callback attached to a [`TextInput`] container.
-pub type TextInputClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-
-/// Paint callback receiving the painted [`Bounds<Pixels>`] of a [`TextInput`] container
-/// (used to register GPUI's `ElementInputHandler` during paint and track caret scroll width).
-pub type TextInputPaintHandler = Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static>;
 
 /// Estimated advance width in logical pixels per ASCII glyph at `12px` UI font size.
 pub const ESTIMATED_CHAR_ADVANCE_PX: f32 = 7.2;
@@ -1147,282 +1140,6 @@ impl Element for TextInputLineElement {
     }
 }
 
-/// Pure GPUI single-line text input primitive supporting placeholder, password masking,
-/// selection/IME preedit rendering, caret-following horizontal scroll, and Filter DSL syntax highlighting.
-pub struct TextInput {
-    pub id: String,
-    pub placeholder: Option<String>,
-    pub password: bool,
-    pub bordered: bool,
-    pub dsl_highlighted: bool,
-    pub monospace: bool,
-    pub leading_icon: Option<IconName>,
-    pub width: Option<f32>,
-    pub height: f32,
-    on_click: Option<TextInputClickHandler>,
-    on_paint: Option<TextInputPaintHandler>,
-}
-
-impl TextInput {
-    pub fn new(id: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            placeholder: None,
-            password: false,
-            bordered: false,
-            dsl_highlighted: false,
-            monospace: false,
-            leading_icon: None,
-            width: None,
-            height: crate::components::ui::BUTTON_HEIGHT_NORMAL,
-            on_click: None,
-            on_paint: None,
-        }
-    }
-
-    pub fn placeholder(mut self, hint: impl Into<String>) -> Self {
-        self.placeholder = Some(hint.into());
-        self
-    }
-
-    pub fn password(mut self, password: bool) -> Self {
-        self.password = password;
-        self
-    }
-
-    pub fn bordered(mut self) -> Self {
-        self.bordered = true;
-        self
-    }
-
-    pub fn dsl_highlighted(mut self, enabled: bool) -> Self {
-        self.dsl_highlighted = enabled;
-        self
-    }
-
-    pub fn monospace(mut self) -> Self {
-        self.monospace = true;
-        self
-    }
-
-    pub fn leading_icon(mut self, icon: IconName) -> Self {
-        self.leading_icon = Some(icon);
-        self
-    }
-
-    pub fn width(mut self, width: f32) -> Self {
-        self.width = Some(width);
-        self
-    }
-
-    pub fn height(mut self, height: f32) -> Self {
-        self.height = height;
-        self
-    }
-
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Box::new(handler));
-        self
-    }
-
-    /// Attaches a paint-phase hook receiving this input's painted [`Bounds<Pixels>`].
-    pub fn on_paint(mut self, handler: TextInputPaintHandler) -> Self {
-        self.on_paint = Some(handler);
-        self
-    }
-
-    /// Renders this input primitive strictly using [`GpuiTheme`] tokens.
-    pub fn render(self, state: &TextInputState, focused: bool, theme: &GpuiTheme) -> AnyElement {
-        let border_color = if self.bordered {
-            theme.borders.border_subtle
-        } else {
-            transparent_black()
-        };
-
-        let horizontal_chrome = if self.leading_icon.is_some() {
-            34.0
-        } else {
-            16.0
-        };
-        let viewport_width = self
-            .width
-            .map(|w| (w - horizontal_chrome).max(24.0))
-            .unwrap_or_else(|| state.last_viewport_width().max(24.0));
-        let scroll_offset_x = state.effective_scroll_offset_x(viewport_width);
-
-        let mut container = div()
-            .id(SharedString::from(self.id))
-            .relative()
-            .h(ui_rem(self.height))
-            .px(ui_rem(8.0))
-            .rounded(ui_rem(4.0))
-            .bg(theme.surfaces.crust)
-            .border_1()
-            .border_color(border_color)
-            .flex()
-            .items_center()
-            .gap(ui_rem(6.0))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ui()
-            .text_color(theme.text.primary)
-            .cursor_text()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            });
-
-        container = if self.monospace || self.dsl_highlighted {
-            container.font_buffer().text_size(ui_rem(14.0))
-        } else {
-            container.text_ui()
-        };
-
-        container = if let Some(w) = self.width {
-            container.w(ui_rem(w)).flex_shrink_0()
-        } else {
-            container.flex_1().min_w_0()
-        };
-
-        if let Some(handler) = self.on_click {
-            container = container.on_click(handler);
-        }
-
-        if let Some(icon) = self.leading_icon {
-            let icon_color = if focused {
-                theme.text.accent
-            } else {
-                theme.text.muted
-            };
-            container = container.child(
-                gpui_svg(icon)
-                    .size(ui_rem(12.0))
-                    .text_color(icon_color)
-                    .flex_shrink_0(),
-            );
-        }
-
-        let content = if state.text().is_empty() {
-            let hint = self.placeholder.unwrap_or_default();
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .child(TextInputLineElement::new(
-                    SharedString::from(hint),
-                    true,
-                    false,
-                    false,
-                    self.monospace || self.dsl_highlighted,
-                    None,
-                    None,
-                    if focused { Some(0) } else { None },
-                    0.0,
-                    theme.clone(),
-                    None,
-                ))
-                .into_any_element()
-        } else if self.password {
-            let bullet = '•';
-            let bullet_len = bullet.len_utf8();
-            let raw = state.text();
-            let masked: String = bullet.to_string().repeat(raw.chars().count());
-            let map_byte_to_masked = |byte_idx: usize| -> usize {
-                let clamped = state.clamp_boundary(byte_idx);
-                raw[..clamped].chars().count() * bullet_len
-            };
-            let selection = if focused {
-                state
-                    .selection()
-                    .map(|r| map_byte_to_masked(r.start)..map_byte_to_masked(r.end))
-            } else {
-                None
-            };
-            let marked = if focused {
-                state
-                    .marked_range()
-                    .map(|r| map_byte_to_masked(r.start)..map_byte_to_masked(r.end))
-            } else {
-                None
-            };
-            let caret_pos = if focused && selection.is_none() {
-                Some(map_byte_to_masked(state.cursor()))
-            } else {
-                None
-            };
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .child(TextInputLineElement::new(
-                    SharedString::from(masked),
-                    false,
-                    true,
-                    false,
-                    self.monospace,
-                    selection,
-                    marked,
-                    caret_pos,
-                    scroll_offset_x,
-                    theme.clone(),
-                    None,
-                ))
-                .into_any_element()
-        } else {
-            let selection = if focused { state.selection() } else { None };
-            let marked = if focused { state.marked_range() } else { None };
-            let caret_pos = if focused && selection.is_none() {
-                Some(state.cursor())
-            } else {
-                None
-            };
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .child(TextInputLineElement::new(
-                    SharedString::from(state.text().to_string()),
-                    false,
-                    false,
-                    self.dsl_highlighted,
-                    self.monospace,
-                    selection,
-                    marked,
-                    caret_pos,
-                    scroll_offset_x,
-                    theme.clone(),
-                    None,
-                ))
-                .into_any_element()
-        };
-
-        container = container.child(content);
-
-        if let Some(paint_hook) = self.on_paint {
-            container = container.child(
-                canvas(
-                    |bounds, _window, _cx| bounds,
-                    move |bounds, _, window, cx| {
-                        paint_hook(bounds, window, cx);
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            );
-        }
-
-        container.into_any_element()
-    }
-}
-
 /// Events emitted by [`TextInputEntity`] to parent views/entities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextInputEvent {
@@ -1444,7 +1161,6 @@ pub struct TextInputEntity {
     leading_icon: Option<IconName>,
     width: Option<f32>,
     height: f32,
-    theme: GpuiTheme,
     metrics: Rc<RefCell<Option<PaintedLineMetrics>>>,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     is_selecting: bool,
@@ -1457,7 +1173,7 @@ pub struct TextInputEntity {
 impl EventEmitter<TextInputEvent> for TextInputEntity {}
 
 impl TextInputEntity {
-    pub fn new(id: impl Into<SharedString>, theme: GpuiTheme, cx: &mut Context<Self>) -> Self {
+    pub fn new(id: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
             id: id.into(),
             state: TextInputState::default(),
@@ -1470,7 +1186,6 @@ impl TextInputEntity {
             leading_icon: None,
             width: None,
             height: crate::components::ui::BUTTON_HEIGHT_NORMAL,
-            theme,
             metrics: Rc::new(RefCell::new(None)),
             bounds: Rc::new(Cell::new(None)),
             is_selecting: false,
@@ -1580,11 +1295,6 @@ impl TextInputEntity {
 
     pub fn bounds(&self) -> Option<Bounds<Pixels>> {
         self.bounds.get()
-    }
-
-    pub fn set_theme(&mut self, theme: GpuiTheme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
     }
 
     fn raw_byte_to_display_byte(&self, raw_byte: usize) -> usize {
@@ -1948,10 +1658,7 @@ impl EntityInputHandler for TextInputEntity {
 
 impl Render for TextInputEntity {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx
-            .try_global::<GlobalGpuiTheme>()
-            .map(|g| g.0.clone())
-            .unwrap_or_else(|| self.theme.clone());
+        let theme = cx.theme();
         let focused = self.focus_handle.is_focused(window);
         if focused && !self.was_focused {
             self.was_focused = true;
@@ -2151,8 +1858,6 @@ impl Render for TextInputEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::core_theme_to_gpui;
-    use uwu_ui_core::theme::presets;
 
     #[test]
     fn dsl_tokenizer_handles_vietnamese_unicode_and_floats_without_gaps() {
@@ -2187,13 +1892,6 @@ mod tests {
         state.commit_ime_text("ào");
         assert_eq!(state.text(), "xin chào");
         assert_eq!(state.marked_range(), None);
-
-        let theme = core_theme_to_gpui(&presets::nord_dimmed());
-        let _el = TextInput::new("test-input")
-            .leading_icon(IconName::MagnifyingGlass)
-            .dsl_highlighted(true)
-            .bordered()
-            .render(&state, true, &theme);
     }
 
     #[test]
@@ -2262,26 +1960,17 @@ mod tests {
         state.move_end(false);
         assert!(state.scroll_offset_x() > 0.0);
 
-        // Password mode renders cleanly with caret and selection in the middle (not forced to end)
+        // Password state tracks cursor and selection in the middle cleanly
         let mut pw = TextInputState::new("s3cr3t-p@ss");
         pw.move_home(false);
         pw.move_right(false);
         pw.move_right(false);
         assert_eq!(pw.cursor(), 2);
-        let theme = core_theme_to_gpui(&presets::nord_dimmed());
-        let _pw_caret_mid = TextInput::new("pw-mid")
-            .password(true)
-            .width(120.0)
-            .render(&pw, true, &theme);
 
         pw.move_right(true);
         pw.move_right(true);
         pw.move_right(true);
         assert_eq!(pw.selected_text(), Some("cr3"));
-        let _pw_sel_mid = TextInput::new("pw-sel")
-            .password(true)
-            .width(120.0)
-            .render(&pw, true, &theme);
     }
 
     #[gpui::test]
@@ -2291,10 +1980,8 @@ mod tests {
         use gpui::{px, EntityInputHandler, Focusable};
 
         cx.update(|cx| crate::fonts::load_embedded_fonts(cx));
-        let theme = core_theme_to_gpui(&presets::nord_dimmed());
-
         let (view, cx) = cx.add_window_view(|_window, cx| {
-            TextInputEntity::new("test-entity-ime", theme, cx)
+            TextInputEntity::new("test-entity-ime", cx)
                 .with_bordered(true)
                 .with_dsl_highlighted(true)
                 .with_width(Some(320.0))
@@ -2348,7 +2035,6 @@ mod tests {
         use gpui::{point, AppContext, Focusable, Modifiers};
 
         cx.update(|cx| crate::fonts::load_embedded_fonts(cx));
-        let theme = core_theme_to_gpui(&presets::nord_dimmed());
 
         struct TestHost {
             other_focus: FocusHandle,
@@ -2373,7 +2059,7 @@ mod tests {
             let other_focus = cx.focus_handle();
             other_focus.focus(window, cx);
             let input = cx.new(|cx| {
-                let mut e = TextInputEntity::new("test-entity-click", theme, cx)
+                let mut e = TextInputEntity::new("test-entity-click", cx)
                     .with_bordered(true)
                     .with_width(Some(320.0));
                 e.set_text("hello world", cx);
@@ -2400,15 +2086,6 @@ mod tests {
                 let y = metrics.origin.y + metrics.line_height * 0.5;
                 (host.input.clone(), point(x, y), idx)
             });
-
-        // Also verify TextInput::render(..., focused=false, ...) never paints selection or caret
-        input_entity.read_with(cx, |input, _cx| {
-            let _focused_false_el = TextInput::new("unfocused-check").render(
-                input.state(),
-                false,
-                &core_theme_to_gpui(&presets::nord_dimmed()),
-            );
-        });
 
         // Click at exact pixel position of byte index 5 -> focuses input and places caret at index 5
         cx.simulate_click(target_click_pt, Modifiers::default());

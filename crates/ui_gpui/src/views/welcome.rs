@@ -47,11 +47,6 @@ pub fn recent_workspace_labels(store: &WorkspaceStore) -> Vec<String> {
         .collect()
 }
 
-/// Renders the Welcome / Empty-State screen when no workspace session is currently open.
-pub fn render_welcome_view(store: &WorkspaceStore, theme: &GpuiTheme) -> AnyElement {
-    render_welcome_view_interactive(store, theme, None)
-}
-
 /// Renders the interactive Welcome / Empty-State screen with wired click handlers and vertical scrolling.
 pub fn render_welcome_view_interactive(
     store: &WorkspaceStore,
@@ -307,7 +302,7 @@ mod tests {
         let store = WorkspaceStore::default();
         assert!(recent_workspace_labels(&store).is_empty());
         let theme = core_theme_to_gpui(&presets::tokyo_night());
-        let _el = render_welcome_view(&store, &theme);
+        let _el = render_welcome_view_interactive(&store, &theme, None);
         assert_eq!(welcome_quick_actions().len(), 2);
     }
 

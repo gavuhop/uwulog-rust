@@ -5,38 +5,32 @@ pub mod cell;
 pub mod context_menu;
 pub mod header;
 
-use crate::components::ui::{AppButton, ButtonVariant, IconButton};
-use crate::theme::{ui_rem, GpuiTheme};
+use crate::theme::{ui_rem, ActiveTheme, GpuiTheme};
 use crate::views::detail::{DETAIL_MAX_WIDTH, DETAIL_MIN_WIDTH};
 use crate::GpuiShellRoot;
 use autoscroll::{render_autoscroll_anchor_with_direction, AutoScrollDirection, AutoScrollState};
-use cell::{extract_cell_content, render_cell, CellRenderState};
+use cell::{render_cell, CellRenderState};
 use gpui::{
     div, px, uniform_list, AnyElement, App, Bounds, Context, Empty, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    ScrollEvent, ScrollStrategy, SharedString, Styled, UniformListScrollHandle, WeakEntity, Window,
+    Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    Render, ScrollEvent, ScrollStrategy, SharedString, Styled, UniformListScrollHandle, WeakEntity,
+    Window,
 };
 use header::{
-    clamp_column_width, render_column_dividers, render_drag_ghost, render_table_header_interactive,
-    resolve_effective_columns, total_visible_columns_width, TableHeaderCallbacks,
+    clamp_column_width, compute_column_spans, compute_header_anim_offset_x, render_drag_ghost,
+    resolve_effective_columns, total_visible_columns_width,
 };
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Instant;
 use uwu_core_schema::LogEvent;
-use uwu_icons::IconName;
 use uwu_ui_core::actions::AppAction;
-use uwu_ui_core::session::{GuiSession, StreamSummary};
+use uwu_ui_core::session::StreamSummary;
 use uwu_ui_core::state::{ActiveTab, ColumnItem, ScrollAlign};
 
 pub const TABLE_ROW_HEIGHT: f32 = 24.0;
 pub const MIN_SCROLLBAR_THUMB_SIZE: f32 = 24.0;
 pub const SCROLLBAR_THICKNESS: f32 = 8.0;
-pub const TABLE_TAB_BAR_HEIGHT: f32 = 26.0;
-
-/// Maximum rows cloned into a stateless [`render_log_table`] snapshot so 100k+ row calls stay O(1).
-const STATELESS_SNAPSHOT_HEAD_LIMIT: usize = 256;
-const STATELESS_SNAPSHOT_TAIL_LIMIT: usize = 64;
 
 /// Computed thumb offset & size for a custom vertical or horizontal scrollbar.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -216,39 +210,23 @@ pub struct OpenCellContextMenu {
     pub anchor_y: f32,
 }
 
-/// Callback invoked when a table control emits an [`AppAction`].
-pub type TableActionCallback = Rc<dyn Fn(AppAction, &mut Window, &mut App) + 'static>;
-/// Callback invoked when the user clicks a log table row.
-pub type TableRowClickCallback = Rc<dyn Fn(LogEvent, &mut Window, &mut App) + 'static>;
-/// Callback invoked when the user right-clicks a table cell to open its context menu.
-pub type TableCellContextMenuCallback =
-    Rc<dyn Fn(OpenCellContextMenu, &mut Window, &mut App) + 'static>;
-/// Callback invoked on table scroll wheel events.
-pub type TableScrollWheelCallback = Rc<dyn Fn(&ScrollEvent, &mut Window, &mut App) + 'static>;
-/// Callback invoked when middle mouse button is pressed on the table body.
-pub type TableMiddleDownCallback = Rc<dyn Fn(f32, f32, &mut Window, &mut App) + 'static>;
-/// Callback invoked when a custom scrollbar track is clicked (`normalized_ratio` in `0.0..=1.0`).
-pub type TableScrollbarJumpCallback = Rc<dyn Fn(f32, &mut Window, &mut App) + 'static>;
-
-/// Interactive callbacks wired from [`GpuiShellRoot`] into [`render_log_table_live`].
-#[derive(Default, Clone)]
-pub struct TableCallbacks {
-    pub on_action: Option<TableActionCallback>,
-    pub on_row_click: Option<TableRowClickCallback>,
-    pub on_cell_context_menu: Option<TableCellContextMenuCallback>,
-    pub on_scroll_wheel: Option<TableScrollWheelCallback>,
-    pub on_middle_down: Option<TableMiddleDownCallback>,
-    pub on_vscrollbar_jump: Option<TableScrollbarJumpCallback>,
-    pub on_hscrollbar_jump: Option<TableScrollbarJumpCallback>,
-    pub header: TableHeaderCallbacks,
-}
-
 /// Events emitted by [`LogTableView`] to [`GpuiShellRoot`].
 #[derive(Debug, Clone)]
 pub enum LogTableEvent {
     Action(AppAction),
-    RowClick(LogEvent),
-    OpenCellContextMenu(OpenCellContextMenu),
+    RowClick {
+        row_index: usize,
+        event_id: u64,
+    },
+    CellRightClick {
+        row_index: usize,
+        event_id: u64,
+        col_idx: usize,
+        is_row_highlighted: bool,
+        is_raw_tab: bool,
+        anchor_x: f32,
+        anchor_y: f32,
+    },
     ScrollWheel(ScrollEvent),
     MiddleDown(f32, f32),
     BeginVScrollbarDrag(f32),
@@ -266,11 +244,48 @@ pub enum LogTableEvent {
     },
 }
 
+/// Per-session scroll handles, column resize, scrollbar drag, and middle-mouse autoscroll state
+/// owned directly by [`LogTableView`].
+#[derive(Default)]
+pub(crate) struct TableInteractionState {
+    pub scrolls: std::collections::HashMap<uuid::Uuid, TableSessionScrollState>,
+    pub column_resize_drag: Option<header::ColumnResizeDrag>,
+    pub autoscroll: Option<(AutoScrollState, AutoScrollDirection)>,
+    pub autoscroll_pointer: Option<(f32, f32)>,
+    pub autoscroll_stepped_on_move: bool,
+    pub vscrollbar_dragging: bool,
+    pub hscrollbar_dragging: bool,
+}
+
+impl TableInteractionState {
+    pub fn clear_autoscroll(&mut self) -> bool {
+        let was_active = self.autoscroll.take().is_some();
+        self.autoscroll_pointer = None;
+        self.autoscroll_stepped_on_move = false;
+        was_active
+    }
+
+    pub fn clear_all_drags(&mut self) {
+        self.column_resize_drag = None;
+        self.clear_autoscroll();
+        self.vscrollbar_dragging = false;
+        self.hscrollbar_dragging = false;
+    }
+
+    pub fn is_any_drag_active(&self) -> bool {
+        self.vscrollbar_dragging
+            || self.hscrollbar_dragging
+            || self.column_resize_drag.is_some()
+            || self.autoscroll.is_some()
+    }
+}
+
 /// Independent GPUI Entity for the Virtualized Log Table.
 pub struct LogTableView {
     shell: WeakEntity<GpuiShellRoot>,
     focus_handle: FocusHandle,
     hovered_resize_col: Option<String>,
+    interaction: TableInteractionState,
 }
 
 impl LogTableView {
@@ -279,7 +294,18 @@ impl LogTableView {
             shell,
             focus_handle: cx.focus_handle(),
             hovered_resize_col: None,
+            interaction: TableInteractionState::default(),
         }
+    }
+
+    #[inline]
+    pub(crate) fn interaction(&self) -> &TableInteractionState {
+        &self.interaction
+    }
+
+    #[inline]
+    pub(crate) fn interaction_mut(&mut self) -> &mut TableInteractionState {
+        &mut self.interaction
     }
 }
 
@@ -296,135 +322,298 @@ impl Render for LogTableView {
         let Some(shell_entity) = self.shell.upgrade() else {
             return Empty.into_any_element();
         };
-        let shell = shell_entity.read(cx);
-        let Some(session) = shell.active_session() else {
-            return Empty.into_any_element();
-        };
-        let sid = session.session.id;
-        let Some(session_scroll) = shell.table_scroll_state(sid) else {
-            return Empty.into_any_element();
-        };
-        let tab = session.view.active_tab;
         let vp = window.viewport_size();
         let vw = f32::from(vp.width);
         let vh = f32::from(vp.height);
-        let table_w = if session.view.shared.inspector.selected_log.is_some() {
-            let detail_w = (vw * session.view.shared.inspector.width_ratio)
-                .clamp(DETAIL_MIN_WIDTH, DETAIL_MAX_WIDTH);
-            (vw - detail_w).max(240.0)
-        } else {
-            vw
-        };
+        let theme = cx.theme();
 
-        let weak_act = cx.entity().downgrade();
-        let weak_row = cx.entity().downgrade();
-        let weak_ctx = cx.entity().downgrade();
-        let weak_wheel = cx.entity().downgrade();
-        let weak_middle = cx.entity().downgrade();
-        let weak_vsb = cx.entity().downgrade();
-        let weak_hsb = cx.entity().downgrade();
-        let weak_hdr_drag = cx.entity().downgrade();
-        let weak_hdr_resize = cx.entity().downgrade();
-        let weak_hdr_resize_hover = cx.entity().downgrade();
-
-        let callbacks = TableCallbacks {
-            on_action: Some(Rc::new(move |action, _window, cx| {
-                let _ = weak_act.update(cx, |_, cx| {
-                    cx.emit(LogTableEvent::Action(action));
-                });
-            })),
-            on_row_click: Some(Rc::new(move |event, _window, cx| {
-                let _ = weak_row.update(cx, |_, cx| {
-                    cx.emit(LogTableEvent::RowClick(event));
-                });
-            })),
-            on_cell_context_menu: Some(Rc::new(move |menu, _window, cx| {
-                let _ = weak_ctx.update(cx, |_, cx| {
-                    cx.emit(LogTableEvent::OpenCellContextMenu(menu));
-                });
-            })),
-            on_scroll_wheel: Some(Rc::new(move |ev, _window, cx| {
-                let ev_cloned = ev.clone();
-                let _ = weak_wheel.update(cx, |_, cx| {
-                    cx.emit(LogTableEvent::ScrollWheel(ev_cloned));
-                });
-            })),
-            on_middle_down: Some(Rc::new(move |ox, oy, _window, cx| {
-                let _ = weak_middle.update(cx, |_, cx| {
-                    cx.emit(LogTableEvent::MiddleDown(ox, oy));
-                });
-            })),
-            on_vscrollbar_jump: Some(Rc::new(move |ratio, _window, cx| {
-                let _ = weak_vsb.update(cx, |_, cx| {
-                    cx.emit(LogTableEvent::BeginVScrollbarDrag(ratio));
-                });
-            })),
-            on_hscrollbar_jump: Some(Rc::new(move |ratio, _window, cx| {
-                let _ = weak_hsb.update(cx, |_, cx| {
-                    cx.emit(LogTableEvent::BeginHScrollbarDrag(ratio));
-                });
-            })),
-            header: TableHeaderCallbacks {
-                on_drag_start: Some(Rc::new(move |name, width, px_x, px_y, _window, cx| {
-                    let _ = weak_hdr_drag.update(cx, |_, cx| {
-                        cx.emit(LogTableEvent::BeginHeaderDrag {
-                            col_name: name,
-                            width,
-                            pointer_x: px_x,
-                            pointer_y: px_y,
-                        });
-                    });
-                })),
-                on_resize_start: Some(Rc::new(move |name, start_w, px_x, _window, cx| {
-                    let _ = weak_hdr_resize.update(cx, |_, cx| {
-                        cx.emit(LogTableEvent::BeginColumnResize {
-                            col_name: name,
-                            start_width: start_w,
-                            pointer_x: px_x,
-                        });
-                    });
-                })),
-                on_resize_hover: Some(Rc::new(move |name, is_hovered, _window, cx| {
-                    let _ = weak_hdr_resize_hover.update(cx, |view, cx| {
-                        let changed = if is_hovered {
-                            if view.hovered_resize_col.as_deref() != Some(name.as_str()) {
-                                view.hovered_resize_col = Some(name);
-                                true
-                            } else {
-                                false
-                            }
-                        } else if view.hovered_resize_col.as_deref() == Some(name.as_str()) {
-                            view.hovered_resize_col = None;
-                            true
-                        } else {
-                            false
-                        };
-                        if changed {
-                            cx.notify();
-                        }
-                    });
-                })),
-            },
-        };
-
-        let active_resize_col = shell
-            .active_column_resize_col()
-            .or(self.hovered_resize_col.as_deref());
-
-        render_log_table_live(
-            self.shell.clone(),
+        let (
             sid,
-            session,
             tab,
-            session_scroll.tab(tab),
-            Some((table_w, vh)),
-            shell.header_drag_pointer_x(),
-            shell.header_drag_pointer_y(),
-            active_resize_col,
-            shell.autoscroll_state(),
-            shell.theme(),
-            callbacks,
-        )
+            table_w,
+            raw_visible_cols,
+            row_count,
+            layout_version,
+            header_drag,
+            drag_pointer_x,
+            drag_pointer_y,
+            anim_offsets,
+        ) = {
+            let shell = shell_entity.read(cx);
+            let Some(session) = shell.active_session() else {
+                return Empty.into_any_element();
+            };
+            let sid = session.session.id;
+            let tab = session.view.active_tab;
+            let table_w = if session.view.shared.inspector.selected_log.is_some() {
+                let detail_w = (vw * session.view.shared.inspector.width_ratio)
+                    .clamp(DETAIL_MIN_WIDTH, DETAIL_MAX_WIDTH);
+                (vw - detail_w).max(240.0)
+            } else {
+                vw
+            };
+            let raw_visible_cols: Vec<ColumnItem> = session
+                .view
+                .shared
+                .columns
+                .columns
+                .iter()
+                .filter(|c| c.visible)
+                .cloned()
+                .collect();
+            let stream = session.view.stream(tab);
+            let row_count = stream.cached_logs.len();
+            let sample_ts = stream.cached_logs.first().map(|e| e.timestamp.as_str());
+            let h_scroll_preview = self
+                .interaction
+                .scrolls
+                .get(&sid)
+                .map_or(0.0, |s| s.tab(tab).h_scroll_offset.max(0.0));
+            let effective_cols = resolve_effective_columns(&raw_visible_cols, sample_ts, table_w);
+            let spans = compute_column_spans(&effective_cols, h_scroll_preview);
+            let now = Instant::now();
+            let anim_offsets: Vec<f32> = effective_cols
+                .iter()
+                .enumerate()
+                .map(|(idx, col)| {
+                    let w = clamp_column_width(&col.name, col.width);
+                    let span_start = spans.get(idx).map_or(0.0, |s| s.0);
+                    compute_header_anim_offset_x(
+                        &session.view.shared.columns,
+                        &col.name,
+                        span_start,
+                        w,
+                        now,
+                    )
+                })
+                .collect();
+
+            (
+                sid,
+                tab,
+                table_w,
+                effective_cols,
+                row_count,
+                session.view.shared.columns.layout_version,
+                session.view.shared.columns.header_drag.clone(),
+                shell.header_drag_pointer_x(),
+                shell.header_drag_pointer_y(),
+                anim_offsets,
+            )
+        };
+
+        if raw_visible_cols.is_empty() {
+            return div().size_full().bg(theme.surfaces.base).into_any_element();
+        }
+
+        let scroll_state = self
+            .interaction
+            .scrolls
+            .entry(sid)
+            .or_default()
+            .tab(tab)
+            .clone();
+
+        let visible_cols = raw_visible_cols;
+        let viewport_w = table_w;
+        let viewport_h = scroll_state.viewport_height_px((vh - 96.0).max(100.0));
+        let total_w = total_visible_columns_width(&visible_cols);
+        let h_scroll = scroll_state.h_scroll_offset.max(0.0);
+        let is_raw_tab = tab == ActiveTab::Unfiltered;
+        let content_h = row_count as f32 * TABLE_ROW_HEIGHT;
+        let v_offset = scroll_state.vertical_offset_px();
+
+        let v_geom = compute_scrollbar_geometry(viewport_h, content_h, v_offset);
+        let h_geom = compute_scrollbar_geometry(viewport_w, total_w, h_scroll);
+
+        let visible_range_cell = Rc::clone(&scroll_state.last_visible_range);
+        let pending_scroll_top_cell = Rc::clone(&scroll_state.pending_scroll_top_row);
+        let cols_rc = Rc::new(visible_cols.clone());
+        let theme_copy = theme.clone();
+        let shell_weak = self.shell.clone();
+        let table_weak = cx.entity().downgrade();
+
+        let list_id = SharedString::from(format!("log-table-live-{sid}-{tab:?}-{layout_version}"));
+
+        let list = uniform_list(list_id, row_count, move |range, _window, cx| {
+            visible_range_cell.set(Some((range.start, range.end)));
+            pending_scroll_top_cell.set(None);
+            let Some(entity) = shell_weak.upgrade() else {
+                return Vec::new();
+            };
+            let shell = entity.read(cx);
+            let Some(sess) = shell.sessions().iter().find(|s| s.session.id == sid) else {
+                return Vec::new();
+            };
+
+            let st = sess.view.stream(tab);
+            let tab_state = sess.view.tab_or_main(tab);
+            let target_id = tab_state.target_id();
+            let selected_id = st.selected_log.as_ref().map(|l| l.id);
+            let hl_terms = &sess.view.shared.inspector.highlighted_terms;
+
+            let mut items = Vec::with_capacity(range.len());
+            for row_idx in range {
+                if let Some(ev) = st.cached_logs.get(row_idx) {
+                    let is_selected = target_id.is_some_and(|id| id == ev.id)
+                        || selected_id.is_some_and(|id| id == ev.id);
+                    let is_row_highlighted = sess.is_row_highlighted(&ev.id);
+                    items.push(render_table_row(
+                        row_idx,
+                        ev,
+                        &cols_rc,
+                        h_scroll,
+                        total_w,
+                        is_selected,
+                        is_row_highlighted,
+                        is_raw_tab,
+                        hl_terms,
+                        &theme_copy,
+                        &table_weak,
+                    ));
+                }
+            }
+            items
+        })
+        .track_scroll(&scroll_state.list_handle)
+        .size_full();
+
+        let active_resize_col = self
+            .interaction
+            .column_resize_drag
+            .as_ref()
+            .map(|d| d.col_name.clone())
+            .or_else(|| self.hovered_resize_col.clone());
+
+        let header_el = self.render_header(
+            &visible_cols,
+            &anim_offsets,
+            header_drag.as_ref().map(|d| d.name.as_str()),
+            h_scroll,
+            drag_pointer_x,
+            active_resize_col.as_deref(),
+            &theme,
+            cx,
+        );
+
+        let dividers_el = self.render_column_dividers(
+            &visible_cols,
+            h_scroll,
+            active_resize_col.as_deref(),
+            &theme,
+            cx,
+        );
+
+        let v_sb_opt = self.render_vertical_scrollbar(
+            v_geom,
+            viewport_h,
+            &scroll_state.vscrollbar_bounds,
+            &theme,
+            cx,
+        );
+        let has_v_sb = v_sb_opt.is_some();
+
+        let body_bounds_cell = Rc::clone(&scroll_state.body_bounds);
+        let vsb_bounds_cell = Rc::clone(&scroll_state.vscrollbar_bounds);
+        // Child indices inside `body_wrap`:
+        //   0 = virtualized `list`, 1 = full-height `column_dividers`, 2 = optional `v_sb`.
+        let mut body_wrap = div()
+            .on_children_prepainted(move |children_bounds, _window, _cx| {
+                if let Some(first) = children_bounds.first().copied() {
+                    body_bounds_cell.set(Some(first));
+                }
+                if has_v_sb {
+                    vsb_bounds_cell.set(children_bounds.get(2).copied());
+                } else {
+                    vsb_bounds_cell.set(None);
+                }
+            })
+            .id(SharedString::from(format!("log-table-body-{sid}-{tab:?}")))
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .child(list)
+            .child(dividers_el)
+            .on_scroll(cx.listener(|_, ev: &ScrollEvent, _, cx| {
+                cx.emit(LogTableEvent::ScrollWheel(ev.clone()));
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|_, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(LogTableEvent::MiddleDown(
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                    ));
+                }),
+            );
+
+        if let Some(v_sb) = v_sb_opt {
+            body_wrap = body_wrap.child(v_sb);
+        }
+
+        if let Some((auto_state, direction)) = self.interaction.autoscroll {
+            let effective_body_bounds = scroll_state.body_bounds.get().or_else(|| {
+                let b = scroll_state.list_handle.0.borrow().base_handle.bounds();
+                (f32::from(b.size.width) > 1.0 && f32::from(b.size.height) > 1.0).then_some(b)
+            });
+            let (local_x, local_y) = autoscroll_local_origin(
+                auto_state.origin_x,
+                auto_state.origin_y,
+                effective_body_bounds,
+            );
+            body_wrap = body_wrap.child(render_autoscroll_anchor_with_direction(
+                local_x, local_y, direction, &theme,
+            ));
+        }
+
+        let h_sb_opt = self.render_horizontal_scrollbar(
+            h_geom,
+            viewport_w,
+            &scroll_state.hscrollbar_bounds,
+            &theme,
+            cx,
+        );
+        let h_sb_idx = h_sb_opt.as_ref().map(|_| 2);
+
+        let hsb_bounds_cell = Rc::clone(&scroll_state.hscrollbar_bounds);
+        let mut root = div()
+            .on_children_prepainted(move |children_bounds, _window, _cx| {
+                hsb_bounds_cell.set(h_sb_idx.and_then(|idx| children_bounds.get(idx).copied()));
+            })
+            .id(SharedString::from(format!("log-table-root-{sid}")))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(theme.surfaces.base)
+            .child(header_el)
+            .child(body_wrap);
+
+        if let Some(h_sb) = h_sb_opt {
+            root = root.child(h_sb);
+        }
+
+        if let Some(ref drag) = header_drag {
+            if let Some(px_x) = drag_pointer_x {
+                let w = visible_cols
+                    .iter()
+                    .find(|c| c.name == drag.name)
+                    .map_or(drag.width, |c| clamp_column_width(&c.name, c.width));
+                root = root.child(render_drag_ghost(
+                    &drag.name,
+                    w,
+                    px_x,
+                    drag_pointer_y,
+                    &theme,
+                ));
+            }
+        }
+
+        root.into_any_element()
     }
 }
 
@@ -520,179 +709,110 @@ pub fn should_trigger_reverse_pagination(
     first_visible_row.is_some_and(|row| row <= 2)
 }
 
-fn render_stream_tab_bar(
-    session: &GuiSession,
-    tab: ActiveTab,
-    theme: &GpuiTheme,
-    on_action: Option<&TableActionCallback>,
-) -> Option<AnyElement> {
-    // Filtered / Raw stream switching lives in the top Header bar (matching egui).
-    // Only show a slim contextual action strip when inspecting the Raw Stream snapshot.
-    if tab != ActiveTab::Unfiltered {
-        return None;
-    }
-
-    let mut bar = div()
-        .id("table-stream-tab-bar")
-        .w_full()
-        .h(px(TABLE_TAB_BAR_HEIGHT))
-        .flex_shrink_0()
-        .px(px(10.0))
-        .bg(theme.surfaces.crust)
-        .border_b_1()
-        .border_color(theme.borders.border_subtle)
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0));
-
-    let left_label = div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .text_size(ui_rem(12.0))
-        .text_color(theme.text.muted)
-        .child("Viewing Raw Stream context");
-
-    let mut right_actions = div().flex().items_center().gap(px(4.0));
-    let mut refresh_btn = AppButton::new("table-raw-refresh-btn")
-        .label("Refresh")
-        .icon(IconName::Restart)
-        .small()
-        .variant(ButtonVariant::Ghost);
-    if let Some(cb) = on_action {
-        let cb = Rc::clone(cb);
-        refresh_btn = refresh_btn.on_click(move |_, window, cx| {
-            cb(AppAction::RefreshUnfilteredSnapshot, window, cx);
-        });
-    }
-    right_actions = right_actions.child(refresh_btn.render(theme));
-
-    let mut focus_main_btn = AppButton::new("table-raw-focus-main-btn")
-        .label("Clear Filter & Focus")
-        .small()
-        .variant(ButtonVariant::Default);
-    if let Some(cb) = on_action {
-        let cb = Rc::clone(cb);
-        focus_main_btn = focus_main_btn.on_click(move |_, window, cx| {
-            cb(AppAction::FocusInMainAndClearFilter, window, cx);
-        });
-    }
-    right_actions = right_actions.child(focus_main_btn.render(theme));
-
-    if session.view.has_raw_tab() {
-        let mut close_raw = IconButton::new("table-tab-close-raw", IconName::Close)
-            .size(18.0)
-            .variant(ButtonVariant::Ghost);
-        if let Some(cb) = on_action {
-            let cb = Rc::clone(cb);
-            close_raw = close_raw.on_click(move |_, window, cx| {
-                cb(AppAction::CloseUnfilteredStream, window, cx);
-            });
+impl LogTableView {
+    fn render_vertical_scrollbar(
+        &self,
+        geom: ScrollbarGeometry,
+        viewport_height: f32,
+        vscrollbar_bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
+        theme: &GpuiTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !geom.visible {
+            return None;
         }
-        right_actions = right_actions.child(close_raw.render(theme));
-    }
-
-    bar = bar.child(left_label).child(right_actions);
-    Some(bar.into_any_element())
-}
-
-fn render_vertical_scrollbar(
-    geom: ScrollbarGeometry,
-    viewport_height: f32,
-    vscrollbar_bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
-    theme: &GpuiTheme,
-    on_jump: Option<TableScrollbarJumpCallback>,
-) -> Option<AnyElement> {
-    if !geom.visible {
-        return None;
-    }
-    let mut track = div()
-        .id("table-vertical-scrollbar")
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .right_0()
-        .w(px(SCROLLBAR_THICKNESS + 2.0))
-        .bg(theme.surfaces.crust.opacity(0.45))
-        .child(
-            div()
-                .absolute()
-                .top(px(geom.thumb_offset))
-                .left(px(1.0))
-                .w(px(SCROLLBAR_THICKNESS))
-                .h(px(geom.thumb_size))
-                .rounded(px(4.0))
-                .bg(theme.surfaces.surface1.opacity(0.85)),
-        );
-
-    if let Some(cb) = on_jump {
         let bounds_cell = Rc::clone(vscrollbar_bounds);
         let fallback_vh = viewport_height.max(1.0);
-        track = track.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-            cx.stop_propagation();
-            let (origin_y, height) = match bounds_cell.get() {
-                Some(b) if f32::from(b.size.height) > 1.0 => {
-                    (f32::from(b.origin.y), f32::from(b.size.height))
-                }
-                _ => (0.0, fallback_vh),
-            };
-            let ratio =
-                compute_scrollbar_click_ratio(f32::from(event.position.y), origin_y, height);
-            cb(ratio, window, cx);
-        });
+        let track = div()
+            .id("table-vertical-scrollbar")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w(px(SCROLLBAR_THICKNESS + 2.0))
+            .bg(theme.surfaces.crust.opacity(0.45))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(geom.thumb_offset))
+                    .left(px(1.0))
+                    .w(px(SCROLLBAR_THICKNESS))
+                    .h(px(geom.thumb_size))
+                    .rounded(px(4.0))
+                    .bg(theme.surfaces.surface1.opacity(0.85)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let (origin_y, height) = match bounds_cell.get() {
+                        Some(b) if f32::from(b.size.height) > 1.0 => {
+                            (f32::from(b.origin.y), f32::from(b.size.height))
+                        }
+                        _ => (0.0, fallback_vh),
+                    };
+                    let ratio = compute_scrollbar_click_ratio(
+                        f32::from(event.position.y),
+                        origin_y,
+                        height,
+                    );
+                    cx.emit(LogTableEvent::BeginVScrollbarDrag(ratio));
+                }),
+            );
+
+        Some(track.into_any_element())
     }
 
-    Some(track.into_any_element())
-}
-
-fn render_horizontal_scrollbar(
-    geom: ScrollbarGeometry,
-    viewport_width: f32,
-    hscrollbar_bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
-    theme: &GpuiTheme,
-    on_jump: Option<TableScrollbarJumpCallback>,
-) -> Option<AnyElement> {
-    if !geom.visible {
-        return None;
-    }
-    let mut track = div()
-        .id("table-horizontal-scrollbar")
-        .w_full()
-        .h(px(SCROLLBAR_THICKNESS + 2.0))
-        .flex_shrink_0()
-        .relative()
-        .bg(theme.surfaces.crust.opacity(0.55))
-        .border_t_1()
-        .border_color(theme.borders.border_subtle)
-        .child(
-            div()
-                .absolute()
-                .left(px(geom.thumb_offset))
-                .top(px(1.0))
-                .h(px(SCROLLBAR_THICKNESS))
-                .w(px(geom.thumb_size))
-                .rounded(px(4.0))
-                .bg(theme.surfaces.surface1.opacity(0.85)),
-        );
-
-    if let Some(cb) = on_jump {
+    fn render_horizontal_scrollbar(
+        &self,
+        geom: ScrollbarGeometry,
+        viewport_width: f32,
+        hscrollbar_bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
+        theme: &GpuiTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !geom.visible {
+            return None;
+        }
         let bounds_cell = Rc::clone(hscrollbar_bounds);
         let fallback_vw = viewport_width.max(1.0);
-        track = track.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-            cx.stop_propagation();
-            let (origin_x, width) = match bounds_cell.get() {
-                Some(b) if f32::from(b.size.width) > 1.0 => {
-                    (f32::from(b.origin.x), f32::from(b.size.width))
-                }
-                _ => (0.0, fallback_vw),
-            };
-            let ratio = compute_scrollbar_click_ratio(f32::from(event.position.x), origin_x, width);
-            cb(ratio, window, cx);
-        });
-    }
+        let track = div()
+            .id("table-horizontal-scrollbar")
+            .w_full()
+            .h(px(SCROLLBAR_THICKNESS + 2.0))
+            .flex_shrink_0()
+            .relative()
+            .bg(theme.surfaces.crust.opacity(0.55))
+            .border_t_1()
+            .border_color(theme.borders.border_subtle)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(geom.thumb_offset))
+                    .top(px(1.0))
+                    .h(px(SCROLLBAR_THICKNESS))
+                    .w(px(geom.thumb_size))
+                    .rounded(px(4.0))
+                    .bg(theme.surfaces.surface1.opacity(0.85)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let (origin_x, width) = match bounds_cell.get() {
+                        Some(b) if f32::from(b.size.width) > 1.0 => {
+                            (f32::from(b.origin.x), f32::from(b.size.width))
+                        }
+                        _ => (0.0, fallback_vw),
+                    };
+                    let ratio =
+                        compute_scrollbar_click_ratio(f32::from(event.position.x), origin_x, width);
+                    cx.emit(LogTableEvent::BeginHScrollbarDrag(ratio));
+                }),
+            );
 
-    Some(track.into_any_element())
+        Some(track.into_any_element())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -707,8 +827,7 @@ fn render_table_row(
     is_raw_tab: bool,
     highlighted_terms: &std::collections::HashSet<String>,
     theme: &GpuiTheme,
-    on_row_click: Option<&TableRowClickCallback>,
-    on_cell_context_menu: Option<&TableCellContextMenuCallback>,
+    table_weak: &WeakEntity<LogTableView>,
 ) -> AnyElement {
     let row_color = theme.log_color(event.color);
     let base_bg = if is_row_highlighted {
@@ -724,6 +843,8 @@ fn render_table_row(
         theme.log.row_hover
     };
 
+    let row_weak = table_weak.clone();
+    let event_id = event.id;
     let mut row = div()
         .id(SharedString::from(format!("table-row-{row_index}")))
         .relative()
@@ -734,15 +855,15 @@ fn render_table_row(
         .flex()
         .items_center()
         .bg(base_bg)
-        .hover(move |s| s.bg(hover_bg));
-
-    if let Some(cb) = on_row_click {
-        let cb = Rc::clone(cb);
-        let ev_clone = event.clone();
-        row = row.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            cb(ev_clone.clone(), window, cx);
+        .hover(move |s| s.bg(hover_bg))
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            let _ = row_weak.update(cx, |_, cx| {
+                cx.emit(LogTableEvent::RowClick {
+                    row_index,
+                    event_id,
+                });
+            });
         });
-    }
 
     let cell_state = CellRenderState {
         is_selected,
@@ -761,445 +882,39 @@ fn render_table_row(
             theme,
         );
 
-        if let Some(ctx_cb) = on_cell_context_menu {
-            let ctx_cb = Rc::clone(ctx_cb);
-            let (_, raw_val) = extract_cell_content(event, &col.name);
-            let col_name = col.name.clone();
-            let raw_owned = raw_val.into_owned();
-            let event_id = event.id;
-            row = row.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "table-cell-{row_index}-{col_idx}"
-                    )))
-                    .w(px(w))
-                    .h(ui_rem(TABLE_ROW_HEIGHT))
-                    .flex_shrink_0()
-                    .on_mouse_down(MouseButton::Right, move |mouse_ev, window, cx| {
-                        cx.stop_propagation();
-                        ctx_cb(
-                            OpenCellContextMenu {
-                                event_id,
-                                col_name: col_name.clone(),
-                                raw_cell_val: raw_owned.clone(),
-                                is_row_highlighted,
-                                is_raw_tab,
-                                anchor_x: f32::from(mouse_ev.position.x),
-                                anchor_y: f32::from(mouse_ev.position.y),
-                            },
-                            window,
-                            cx,
-                        );
-                    })
-                    .child(rendered_cell),
-            );
-        } else {
-            row = row.child(rendered_cell);
-        }
+        let cell_weak = table_weak.clone();
+        row = row.child(
+            div()
+                .id(SharedString::from(format!(
+                    "table-cell-{row_index}-{col_idx}"
+                )))
+                .w(px(w))
+                .h(ui_rem(TABLE_ROW_HEIGHT))
+                .flex_shrink_0()
+                .on_mouse_down(MouseButton::Right, move |mouse_ev, _, cx| {
+                    cx.stop_propagation();
+                    let _ = cell_weak.update(cx, |_, cx| {
+                        cx.emit(LogTableEvent::CellRightClick {
+                            row_index,
+                            event_id,
+                            col_idx,
+                            is_row_highlighted,
+                            is_raw_tab,
+                            anchor_x: f32::from(mouse_ev.position.x),
+                            anchor_y: f32::from(mouse_ev.position.y),
+                        });
+                    });
+                })
+                .child(rendered_cell),
+        );
     }
 
     row.into_any_element()
 }
 
-/// Stateless pure GPUI Virtualized Log Table renderer backed by [`gpui::uniform_list`].
-///
-/// Captures only a bounded O(1) snapshot slice for stateless preview/testing so even 100k+ row
-/// sessions materialize in sub-millisecond time without eagerly iterating every row.
-pub fn render_log_table(session: &GuiSession, tab: ActiveTab, theme: &GpuiTheme) -> AnyElement {
-    let visible_cols: Vec<ColumnItem> = session
-        .view
-        .shared
-        .columns
-        .columns
-        .iter()
-        .filter(|c| c.visible)
-        .cloned()
-        .collect();
-
-    if visible_cols.is_empty() {
-        return div().size_full().bg(theme.surfaces.base).into_any_element();
-    }
-
-    let stream = session.view.stream(tab);
-    let logs = &stream.cached_logs;
-    let row_count = logs.len();
-    let sample_ts = logs.first().map(|e| e.timestamp.as_str());
-    let visible_cols = resolve_effective_columns(&visible_cols, sample_ts, 1280.0);
-    let tab_state = session.view.tab_or_main(tab);
-    let h_scroll = tab_state.hscroll_offset.max(0.0);
-    let total_w = total_visible_columns_width(&visible_cols);
-    let target_id = tab_state.target_id();
-    let selected_id = stream.selected_log.as_ref().map(|l| l.id);
-    let is_raw_tab = tab == ActiveTab::Unfiltered;
-
-    // Build an O(1) bounded row snapshot (never clone 100k rows eagerly).
-    let mut snapshot_rows: HashMap<usize, LogEvent> = HashMap::new();
-    if row_count <= STATELESS_SNAPSHOT_HEAD_LIMIT + STATELESS_SNAPSHOT_TAIL_LIMIT {
-        for (i, ev) in logs.iter().enumerate() {
-            snapshot_rows.insert(i, ev.clone());
-        }
-    } else {
-        let anchor = stream.first_visible_row.unwrap_or(0).min(row_count - 1);
-        let head_end = (anchor + STATELESS_SNAPSHOT_HEAD_LIMIT).min(row_count);
-        for (i, ev) in logs[anchor..head_end].iter().enumerate() {
-            snapshot_rows.insert(anchor + i, ev.clone());
-        }
-        let tail_start = row_count.saturating_sub(STATELESS_SNAPSHOT_TAIL_LIMIT);
-        for (i, ev) in logs[tail_start..].iter().enumerate() {
-            snapshot_rows
-                .entry(tail_start + i)
-                .or_insert_with(|| ev.clone());
-        }
-    }
-
-    let snapshot_rc = Rc::new(snapshot_rows);
-    let cols_rc = Rc::new(visible_cols.clone());
-    let terms_rc = Rc::new(session.view.shared.inspector.highlighted_terms.clone());
-    let hl_rows_rc = Rc::new(session.view.shared.inspector.highlighted_row_ids.clone());
-    let theme_copy = theme.clone();
-
-    let list_id = SharedString::from(format!(
-        "log-table-static-{}-{:?}-{}",
-        session.session.id, tab, session.view.shared.columns.layout_version
-    ));
-
-    let list = uniform_list(list_id, row_count, move |range, _window, _cx| {
-        let mut items = Vec::with_capacity(range.len());
-        for row_idx in range {
-            if let Some(ev) = snapshot_rc.get(&row_idx) {
-                let is_selected = target_id.is_some_and(|id| id == ev.id)
-                    || selected_id.is_some_and(|id| id == ev.id);
-                let is_row_highlighted = hl_rows_rc.contains(&ev.id);
-                items.push(render_table_row(
-                    row_idx,
-                    ev,
-                    &cols_rc,
-                    h_scroll,
-                    total_w,
-                    is_selected,
-                    is_row_highlighted,
-                    is_raw_tab,
-                    &terms_rc,
-                    &theme_copy,
-                    None,
-                    None,
-                ));
-            } else {
-                items.push(
-                    div()
-                        .w(px(total_w))
-                        .h(ui_rem(TABLE_ROW_HEIGHT))
-                        .bg(theme_copy.surfaces.base)
-                        .into_any_element(),
-                );
-            }
-        }
-        items
-    })
-    .size_full();
-
-    let header_el = render_table_header_interactive(
-        &visible_cols,
-        &session.view.shared.columns,
-        h_scroll,
-        None,
-        None,
-        theme,
-        TableHeaderCallbacks::default(),
-    );
-
-    let mut root = div()
-        .id("log-table-container")
-        .relative()
-        .size_full()
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .bg(theme.surfaces.base);
-
-    if let Some(tab_bar) = render_stream_tab_bar(session, tab, theme, None) {
-        root = root.child(tab_bar);
-    }
-
-    root = root.child(header_el).child(
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_hidden()
-            .child(list)
-            .child(render_column_dividers(
-                &visible_cols,
-                h_scroll,
-                None,
-                theme,
-                None,
-                None,
-            )),
-    );
-
-    root.into_any_element()
-}
-
-/// Live interactive Pure GPUI Virtualized Log Table backed by [`gpui::uniform_list`] and
-/// zero-clone entity lookup in `O(visible)` time for 100k+ log streams.
-#[allow(clippy::too_many_arguments)]
-pub fn render_log_table_live(
-    shell_entity: WeakEntity<GpuiShellRoot>,
-    session_id: uuid::Uuid,
-    session: &GuiSession,
-    tab: ActiveTab,
-    scroll_state: &TabScrollState,
-    viewport_size: Option<(f32, f32)>,
-    drag_pointer_x: Option<f32>,
-    drag_pointer_y: Option<f32>,
-    active_resize_col: Option<&str>,
-    autoscroll: Option<(AutoScrollState, AutoScrollDirection)>,
-    theme: &GpuiTheme,
-    callbacks: TableCallbacks,
-) -> AnyElement {
-    let visible_cols: Vec<ColumnItem> = session
-        .view
-        .shared
-        .columns
-        .columns
-        .iter()
-        .filter(|c| c.visible)
-        .cloned()
-        .collect();
-
-    if visible_cols.is_empty() {
-        return div().size_full().bg(theme.surfaces.base).into_any_element();
-    }
-
-    let stream = session.view.stream(tab);
-    let row_count = stream.cached_logs.len();
-    let (fallback_vw, fallback_vh) = viewport_size.unwrap_or((1024.0, 600.0));
-    let viewport_w = viewport_size
-        .map(|(vw, _)| vw)
-        .unwrap_or_else(|| scroll_state.viewport_width_px(fallback_vw));
-    let viewport_h = scroll_state.viewport_height_px((fallback_vh - 96.0).max(100.0));
-    let sample_ts = stream.cached_logs.first().map(|e| e.timestamp.as_str());
-    let visible_cols = resolve_effective_columns(&visible_cols, sample_ts, viewport_w);
-    let total_w = total_visible_columns_width(&visible_cols);
-    let h_scroll = scroll_state.h_scroll_offset.max(0.0);
-    let is_raw_tab = tab == ActiveTab::Unfiltered;
-    let content_h = row_count as f32 * TABLE_ROW_HEIGHT;
-    let v_offset = scroll_state.vertical_offset_px();
-
-    let v_geom = compute_scrollbar_geometry(viewport_h, content_h, v_offset);
-    let h_geom = compute_scrollbar_geometry(viewport_w, total_w, h_scroll);
-
-    let visible_range_cell = Rc::clone(&scroll_state.last_visible_range);
-    let pending_scroll_top_cell = Rc::clone(&scroll_state.pending_scroll_top_row);
-    let cols_rc = Rc::new(visible_cols.clone());
-    let theme_copy = theme.clone();
-    let row_click_cb = callbacks.on_row_click.clone();
-    let ctx_menu_cb = callbacks.on_cell_context_menu.clone();
-
-    let list_id = SharedString::from(format!(
-        "log-table-live-{session_id}-{tab:?}-{}",
-        session.view.shared.columns.layout_version
-    ));
-
-    let list = uniform_list(list_id, row_count, move |range, _window, cx| {
-        visible_range_cell.set(Some((range.start, range.end)));
-        pending_scroll_top_cell.set(None);
-        let Some(entity) = shell_entity.upgrade() else {
-            return Vec::new();
-        };
-        let shell = entity.read(cx);
-        let Some(sess) = shell.sessions().iter().find(|s| s.session.id == session_id) else {
-            return Vec::new();
-        };
-
-        let st = sess.view.stream(tab);
-        let tab_state = sess.view.tab_or_main(tab);
-        let target_id = tab_state.target_id();
-        let selected_id = st.selected_log.as_ref().map(|l| l.id);
-        let hl_terms = &sess.view.shared.inspector.highlighted_terms;
-
-        let mut items = Vec::with_capacity(range.len());
-        for row_idx in range {
-            if let Some(ev) = st.cached_logs.get(row_idx) {
-                let is_selected = target_id.is_some_and(|id| id == ev.id)
-                    || selected_id.is_some_and(|id| id == ev.id);
-                let is_row_highlighted = sess.is_row_highlighted(&ev.id);
-                items.push(render_table_row(
-                    row_idx,
-                    ev,
-                    &cols_rc,
-                    h_scroll,
-                    total_w,
-                    is_selected,
-                    is_row_highlighted,
-                    is_raw_tab,
-                    hl_terms,
-                    &theme_copy,
-                    row_click_cb.as_ref(),
-                    ctx_menu_cb.as_ref(),
-                ));
-            }
-        }
-        items
-    })
-    .track_scroll(&scroll_state.list_handle)
-    .size_full();
-
-    let divider_resize_start = callbacks.header.on_resize_start.clone();
-    let divider_resize_hover = callbacks.header.on_resize_hover.clone();
-    let header_el = render_table_header_interactive(
-        &visible_cols,
-        &session.view.shared.columns,
-        h_scroll,
-        drag_pointer_x,
-        active_resize_col,
-        theme,
-        callbacks.header,
-    );
-
-    let v_sb_opt = render_vertical_scrollbar(
-        v_geom,
-        viewport_h,
-        &scroll_state.vscrollbar_bounds,
-        theme,
-        callbacks.on_vscrollbar_jump,
-    );
-    let has_v_sb = v_sb_opt.is_some();
-
-    let body_bounds_cell = Rc::clone(&scroll_state.body_bounds);
-    let vsb_bounds_cell = Rc::clone(&scroll_state.vscrollbar_bounds);
-    // Child indices inside `body_wrap`:
-    //   0 = virtualized `list`, 1 = full-height `column_dividers`, 2 = optional `v_sb`.
-    let mut body_wrap = div()
-        .on_children_prepainted(move |children_bounds, _window, _cx| {
-            if let Some(first) = children_bounds.first().copied() {
-                body_bounds_cell.set(Some(first));
-            }
-            if has_v_sb {
-                vsb_bounds_cell.set(children_bounds.get(2).copied());
-            } else {
-                vsb_bounds_cell.set(None);
-            }
-        })
-        .id(SharedString::from(format!(
-            "log-table-body-{session_id}-{tab:?}"
-        )))
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .overflow_hidden()
-        .child(list)
-        .child(render_column_dividers(
-            &visible_cols,
-            h_scroll,
-            active_resize_col,
-            theme,
-            divider_resize_start,
-            divider_resize_hover,
-        ));
-
-    if let Some(scroll_cb) = callbacks.on_scroll_wheel {
-        body_wrap = body_wrap.on_scroll(move |ev, window, cx| {
-            scroll_cb(ev, window, cx);
-        });
-    }
-
-    if let Some(middle_cb) = callbacks.on_middle_down {
-        body_wrap = body_wrap.on_mouse_down(MouseButton::Middle, move |ev, window, cx| {
-            cx.stop_propagation();
-            middle_cb(
-                f32::from(ev.position.x),
-                f32::from(ev.position.y),
-                window,
-                cx,
-            );
-        });
-    }
-
-    if let Some(v_sb) = v_sb_opt {
-        body_wrap = body_wrap.child(v_sb);
-    }
-
-    if let Some((auto_state, direction)) = autoscroll {
-        let effective_body_bounds = scroll_state.body_bounds.get().or_else(|| {
-            let b = scroll_state.list_handle.0.borrow().base_handle.bounds();
-            (f32::from(b.size.width) > 1.0 && f32::from(b.size.height) > 1.0).then_some(b)
-        });
-        let (local_x, local_y) = autoscroll_local_origin(
-            auto_state.origin_x,
-            auto_state.origin_y,
-            effective_body_bounds,
-        );
-        body_wrap = body_wrap.child(render_autoscroll_anchor_with_direction(
-            local_x, local_y, direction, theme,
-        ));
-    }
-
-    let tab_bar_opt = render_stream_tab_bar(session, tab, theme, callbacks.on_action.as_ref());
-    let h_sb_opt = render_horizontal_scrollbar(
-        h_geom,
-        viewport_w,
-        &scroll_state.hscrollbar_bounds,
-        theme,
-        callbacks.on_hscrollbar_jump,
-    );
-    let h_sb_idx = h_sb_opt
-        .as_ref()
-        .map(|_| usize::from(tab_bar_opt.is_some()) + 2);
-
-    let hsb_bounds_cell = Rc::clone(&scroll_state.hscrollbar_bounds);
-    let mut root = div()
-        .on_children_prepainted(move |children_bounds, _window, _cx| {
-            hsb_bounds_cell.set(h_sb_idx.and_then(|idx| children_bounds.get(idx).copied()));
-        })
-        .id(SharedString::from(format!("log-table-root-{session_id}")))
-        .relative()
-        .size_full()
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .bg(theme.surfaces.base);
-
-    if let Some(tab_bar) = tab_bar_opt {
-        root = root.child(tab_bar);
-    }
-
-    root = root.child(header_el).child(body_wrap);
-
-    if let Some(h_sb) = h_sb_opt {
-        root = root.child(h_sb);
-    }
-
-    if let Some(ref drag) = session.view.shared.columns.header_drag {
-        if let Some(px_x) = drag_pointer_x {
-            let w = visible_cols
-                .iter()
-                .find(|c| c.name == drag.name)
-                .map_or(drag.width, |c| clamp_column_width(&c.name, c.width));
-            root = root.child(render_drag_ghost(
-                &drag.name,
-                w,
-                px_x,
-                drag_pointer_y,
-                theme,
-            ));
-        }
-    }
-
-    root.into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::core_theme_to_gpui;
-    use std::time::Instant;
-    use uwu_core_schema::{LogColor, LogFields};
-    use uwu_core_workspace::{SourceConfig, SourceType, WorkspaceLocation, WorkspaceSession};
-    use uwu_ui_core::theme::presets;
 
     #[test]
     fn scrollbar_geometry_clamps_extremes_and_enforces_min_thumb() {
@@ -1263,42 +978,5 @@ mod tests {
                 ..base
             }
         ));
-    }
-
-    #[test]
-    fn stateless_100k_ansi_render_stays_virtualized_and_sub_frame() {
-        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-        let _guard = rt.enter();
-
-        let cfg = SourceConfig {
-            source_type: SourceType::Process,
-            command_str: "echo".to_string(),
-            file_path: String::new(),
-            working_dir: "/tmp".to_string(),
-            capacity: 100_000,
-            display_limit: 50_000,
-        };
-        let ws = WorkspaceSession::new("Perf".to_string(), WorkspaceLocation::local("/tmp"), cfg);
-        let mut session = GuiSession::new(ws);
-        let payload = format!("\x1b[33mWARN\x1b[0m {}", "chunk_".repeat(32));
-        session.view.stream_mut(ActiveTab::Filtered).cached_logs = (1..=100_000)
-            .map(|id| LogEvent {
-                id,
-                timestamp: "2026-12-11 12:00:00".to_string(),
-                timestamp_secs: Some(1_765_454_400.0),
-                message: payload.clone(),
-                color: LogColor::Yellow,
-                fields: LogFields::default(),
-            })
-            .collect();
-
-        let theme = core_theme_to_gpui(&presets::nord_dimmed());
-        let start = Instant::now();
-        let _el = render_log_table(&session, ActiveTab::Filtered, &theme);
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        assert!(
-            elapsed_ms < 50.0,
-            "100k virtualized render_log_table took {elapsed_ms:.2}ms (must stay virtualized O(1))"
-        );
     }
 }

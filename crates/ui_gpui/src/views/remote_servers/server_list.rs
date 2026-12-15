@@ -4,13 +4,12 @@ use super::helpers::{
     calculate_adaptive_scroll_height, render_remote_empty_state, render_remote_list_row,
     render_remote_section_title, RemoteListRowProps,
 };
-use crate::components::ui::{TextInput, TextInputEntity, TextInputPaintHandler, TextInputState};
+use super::RemoteServersModal;
 use crate::theme::{ui_rem, GpuiTheme};
 use gpui::{
-    div, px, AnyElement, App, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled,
 };
-use std::rc::Rc;
 use uwu_core_workspace::{RemoteProject, ServerConnection, Workspace, WorkspaceStore};
 use uwu_icons::IconName;
 
@@ -35,17 +34,6 @@ pub struct ServerListItem {
     pub tooltip: Option<String>,
     pub section_title: Option<String>,
     pub action: ServerListAction,
-}
-
-/// Callback invoked when the user activates an item in the Remote Server List.
-pub type ServerListSelectCallback = Rc<dyn Fn(ServerListAction, &mut Window, &mut App) + 'static>;
-
-/// Callbacks wired into [`render_remote_list_subview_interactive`].
-#[derive(Default)]
-pub struct RemoteListCallbacks {
-    pub on_select: Option<ServerListSelectCallback>,
-    pub on_search_paint: Option<TextInputPaintHandler>,
-    pub search_input_entity: Option<gpui::Entity<TextInputEntity>>,
 }
 
 /// Collects top-level connect actions and saved SSH/WSL/Docker connections filtered case-insensitively.
@@ -201,109 +189,75 @@ fn append_connection_items(items: &mut Vec<ServerListItem>, filter: &str, conn: 
     }
 }
 
-/// Renders the Remote Servers list subview (stateless smoke-render wrapper).
-pub fn render_remote_list_subview(
-    search_query: &str,
-    selected_index: usize,
-    store: &WorkspaceStore,
-    theme: &GpuiTheme,
-) -> AnyElement {
-    let input_state = TextInputState::new(search_query);
-    render_remote_list_subview_interactive(
-        &input_state,
-        selected_index,
-        store,
-        360.0,
-        theme,
-        RemoteListCallbacks::default(),
-    )
-}
+impl RemoteServersModal {
+    /// Renders the interactive Remote Servers list subview with search input, sections, and rows.
+    pub(super) fn render_server_list_subview(
+        &self,
+        max_list_height: f32,
+        theme: &GpuiTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let query = self.list_search_input.read(cx).text().to_string();
+        let items = collect_server_list_items(&query, &self.store);
+        let section_count = items.iter().filter(|i| i.section_title.is_some()).count();
+        let scroll_h = calculate_adaptive_scroll_height(
+            items.len() + section_count,
+            30.0,
+            max_list_height.max(120.0),
+        );
 
-/// Renders the interactive Remote Servers list subview with search input, sections, and row callbacks.
-pub fn render_remote_list_subview_interactive(
-    search_input: &TextInputState,
-    selected_index: usize,
-    store: &WorkspaceStore,
-    max_list_height: f32,
-    theme: &GpuiTheme,
-    callbacks: RemoteListCallbacks,
-) -> AnyElement {
-    let mut search_field = TextInput::new("remote-servers-search-input")
-        .placeholder("Search remote projects...")
-        .leading_icon(IconName::MagnifyingGlass)
-        .height(28.0);
-    if let Some(paint_cb) = callbacks.on_search_paint {
-        search_field = search_field.on_paint(paint_cb);
-    }
+        let mut list_container = div().w_full().flex().flex_col();
 
-    let items = collect_server_list_items(search_input.text(), store);
-    let section_count = items.iter().filter(|i| i.section_title.is_some()).count();
-    let scroll_h = calculate_adaptive_scroll_height(
-        items.len() + section_count,
-        30.0,
-        max_list_height.max(120.0),
-    );
-
-    let mut list_container = div().w_full().flex().flex_col();
-
-    if items.is_empty() {
-        list_container = list_container.child(render_remote_empty_state(
-            "No matching remote projects",
-            None,
-            theme,
-        ));
-    } else {
-        for (idx, item) in items.iter().enumerate() {
-            if let Some(ref title) = item.section_title {
-                list_container = list_container.child(render_remote_section_title(title, theme));
-            }
-            let click_handler = callbacks.on_select.as_ref().map(|cb| {
-                let cb = Rc::clone(cb);
-                let action = item.action.clone();
-                Box::new(
-                    move |_ev: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                        cb(action.clone(), window, cx);
-                    },
-                ) as super::helpers::RemoteRowClickHandler
-            });
-
-            list_container = list_container.child(render_remote_list_row(
-                RemoteListRowProps {
-                    id: format!("remote-list-item-{idx}"),
-                    icon: item.icon,
-                    label: &item.label,
-                    end_slot: None,
-                    is_muted: false,
-                    is_destructive: false,
-                    is_success: false,
-                    is_selected: idx == selected_index,
-                },
+        if items.is_empty() {
+            list_container = list_container.child(render_remote_empty_state(
+                "No matching remote projects",
+                None,
                 theme,
-                click_handler,
             ));
+        } else {
+            for (idx, item) in items.iter().enumerate() {
+                if let Some(ref title) = item.section_title {
+                    list_container =
+                        list_container.child(render_remote_section_title(title, theme));
+                }
+                let action = item.action.clone();
+                let click_handler: super::helpers::RemoteRowClickHandler =
+                    Box::new(cx.listener(move |this, _, _, cx| {
+                        this.handle_list_action(action.clone(), cx);
+                    }));
+
+                list_container = list_container.child(render_remote_list_row(
+                    RemoteListRowProps {
+                        id: format!("remote-list-item-{idx}"),
+                        icon: item.icon,
+                        label: &item.label,
+                        end_slot: None,
+                        is_muted: false,
+                        is_destructive: false,
+                        is_success: false,
+                        is_selected: idx == self.state.selected_index,
+                    },
+                    theme,
+                    Some(click_handler),
+                ));
+            }
         }
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(self.list_search_input.clone())
+            .child(div().w_full().h(px(1.0)).bg(theme.borders.border_subtle))
+            .child(
+                div()
+                    .id("remote-servers-list-scroll")
+                    .w_full()
+                    .max_h(px(scroll_h))
+                    .overflow_y_scroll()
+                    .child(list_container),
+            )
+            .into_any_element()
     }
-
-    let search_el = if let Some(entity) = callbacks.search_input_entity {
-        entity.into_any_element()
-    } else {
-        search_field.render(search_input, true, theme)
-    };
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(ui_rem(6.0))
-        .child(search_el)
-        .child(div().w_full().h(px(1.0)).bg(theme.borders.border_subtle))
-        .child(
-            div()
-                .id("remote-servers-list-scroll")
-                .w_full()
-                .max_h(px(scroll_h))
-                .overflow_y_scroll()
-                .child(list_container),
-        )
-        .into_any_element()
 }

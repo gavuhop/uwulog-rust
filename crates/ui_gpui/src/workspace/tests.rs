@@ -375,8 +375,8 @@ mod suite {
         // Typing "l" opens schema autocomplete and promotes context to Autocomplete
         cx.simulate_keystrokes("l");
         cx.run_until_parked();
-        view.read_with(cx, |shell, _cx| {
-            assert_eq!(shell.search_input().text(), "l");
+        view.read_with(cx, |shell, cx| {
+            assert_eq!(shell.search_input(cx).text(), "l");
             assert_eq!(shell.active_context(), KeyContext::Autocomplete);
             let ac = &shell
                 .active_session()
@@ -391,13 +391,13 @@ mod suite {
         // Down arrow moves selection, Tab confirms "level:" (or "latency:") and stays synced
         cx.simulate_keystrokes("down tab");
         cx.run_until_parked();
-        view.read_with(cx, |shell, _cx| {
+        view.read_with(cx, |shell, cx| {
             let q = &shell.active_session().expect("session").view.search.query;
             assert!(
                 q.ends_with(':'),
                 "Expected confirmed key ending with ':', got '{q}'"
             );
-            assert_eq!(shell.search_input().text(), q.as_str());
+            assert_eq!(shell.search_input(cx).text(), q.as_str());
         });
 
         // Push an overlay behind open autocomplete; Escape must close autocomplete first, preserving overlay
@@ -470,8 +470,8 @@ mod suite {
             shell.apply_history_selection("level:error".to_string(), cx)
         });
         assert!(applied);
-        view.read_with(cx, |shell, _cx| {
-            assert_eq!(shell.search_input().text(), "level:error");
+        view.read_with(cx, |shell, cx| {
+            assert_eq!(shell.search_input(cx).text(), "level:error");
             assert_eq!(
                 shell.active_session().expect("session").view.search.query,
                 "level:error"
@@ -600,7 +600,7 @@ mod suite {
         });
         cx.run_until_parked();
 
-        view.read_with(cx, |shell, _cx| {
+        view.read_with(cx, |shell, cx| {
             assert!(shell.is_search_focused());
             assert!(
                 !shell
@@ -612,7 +612,7 @@ mod suite {
                 "FocusSearch must consume/clear focus_requested"
             );
             assert_eq!(
-                shell.search_input().selected_text(),
+                shell.search_input(cx).selected_text(),
                 Some("level:error"),
                 "FocusSearch must select existing query text"
             );
@@ -633,8 +633,8 @@ mod suite {
             cx.read_from_clipboard().and_then(|c| c.text()),
             Some("level:error".to_string())
         );
-        view.read_with(cx, |shell, _cx| {
-            assert_eq!(shell.search_input().text(), "");
+        view.read_with(cx, |shell, cx| {
+            assert_eq!(shell.search_input(cx).text(), "");
             assert_eq!(
                 shell.active_session().expect("session").view.search.query,
                 ""
@@ -647,8 +647,8 @@ mod suite {
         ));
         cx.simulate_keystrokes("ctrl-v");
         cx.run_until_parked();
-        view.read_with(cx, |shell, _cx| {
-            assert_eq!(shell.search_input().text(), "service:api AND level:warn");
+        view.read_with(cx, |shell, cx| {
+            assert_eq!(shell.search_input(cx).text(), "service:api AND level:warn");
             assert_eq!(
                 shell.active_session().expect("session").view.search.query,
                 "service:api AND level:warn"
@@ -697,8 +697,8 @@ mod suite {
             assert_eq!(idx_at_left, 0);
         });
         cx.run_until_parked();
-        view.read_with(cx, |shell, _| {
-            assert_eq!(shell.search_input().text(), "message:lỗi");
+        view.read_with(cx, |shell, cx| {
+            assert_eq!(shell.search_input(cx).text(), "message:lỗi");
             assert_eq!(
                 shell.active_session().expect("session").view.search.query,
                 "message:lỗi"
@@ -740,7 +740,9 @@ mod suite {
                     false,
                 );
                 shell.sessions_mut().push(session);
-                shell.search_input_mut().set_text("level:error");
+                shell
+                    .search_input_entity
+                    .update(cx, |i, cx| i.set_text("level:error", cx));
                 cx.notify();
             });
             cx.run_until_parked();
@@ -827,9 +829,9 @@ mod suite {
         cx.simulate_click(clear_btn_pt, Modifiers::default());
         cx.run_until_parked();
 
-        view.read_with(cx, |shell, _cx| {
+        view.read_with(cx, |shell, cx| {
             assert!(
-                shell.search_input().text().is_empty(),
+                shell.search_input(cx).text().is_empty(),
                 "Clear button in header must remain directly clickable while autocomplete popup is open"
             );
             assert!(
@@ -955,9 +957,9 @@ mod suite {
         cx.run_until_parked();
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
 
-        view.read_with(cx, |shell, _cx| {
+        view.read_with(cx, |shell, cx| {
             let scroll = shell
-                .table_scroll_state(sid)
+                .table_scroll_state(sid, cx)
                 .expect("table scroll state must exist for active session");
             let range = scroll
                 .tab(ActiveTab::Filtered)
@@ -1290,8 +1292,8 @@ mod suite {
             shell.begin_column_resize("timestamp".to_string(), 150.0, 150.0, cx);
             shell.update_pointer_drag(50.0, 45.0, cx);
         });
-        view.read_with(cx, |shell, _cx| {
-            assert_eq!(shell.active_column_resize_col(), Some("timestamp"));
+        view.read_with(cx, |shell, cx| {
+            assert_eq!(shell.active_column_resize_col(cx), Some("timestamp"));
             let ts_w = shell
                 .active_session()
                 .expect("s")
@@ -1326,8 +1328,8 @@ mod suite {
             shell.update_pointer_drag(220.0, 45.0, cx);
             shell.end_pointer_drag(cx);
         });
-        view.read_with(cx, |shell, _cx| {
-            assert_eq!(shell.active_column_resize_col(), None);
+        view.read_with(cx, |shell, cx| {
+            assert_eq!(shell.active_column_resize_col(cx), None);
             let ts_w = shell
                 .active_session()
                 .expect("s")
@@ -1392,9 +1394,9 @@ mod suite {
 
         cx.simulate_mouse_down(start_pt, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
-        view.read_with(cx, |shell, _cx| {
+        view.read_with(cx, |shell, cx| {
             assert_eq!(
-                shell.active_column_resize_col(),
+                shell.active_column_resize_col(cx),
                 Some("timestamp"),
                 "mouse_down on body column divider must initiate column resize"
             );
@@ -1404,8 +1406,8 @@ mod suite {
         cx.simulate_mouse_up(end_pt, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
 
-        view.read_with(cx, |shell, _cx| {
-            assert_eq!(shell.active_column_resize_col(), None);
+        view.read_with(cx, |shell, cx| {
+            assert_eq!(shell.active_column_resize_col(cx), None);
             let ts_w = shell
                 .active_session()
                 .expect("s")
@@ -1463,9 +1465,9 @@ mod suite {
         });
         cx.run_until_parked();
 
-        let baseline_v = view.read_with(cx, |shell, _cx| {
+        let baseline_v = view.read_with(cx, |shell, cx| {
             shell
-                .table_scroll_state(sid)
+                .table_scroll_state(sid, cx)
                 .expect("scroll")
                 .tab(ActiveTab::Filtered)
                 .vertical_offset_px()
@@ -1477,14 +1479,14 @@ mod suite {
         });
         cx.run_until_parked();
 
-        view.read_with(cx, |shell, _cx| {
+        view.read_with(cx, |shell, cx| {
             let s = shell.active_session().expect("session");
             assert!(
                 s.view.stream(ActiveTab::Filtered).is_auto_scroll,
                 "Wheel over open modal overlay must NOT unlatch live stream"
             );
             let st = shell
-                .table_scroll_state(sid)
+                .table_scroll_state(sid, cx)
                 .expect("scroll")
                 .tab(ActiveTab::Filtered);
             assert_eq!(st.h_scroll_offset, 0.0);
@@ -1892,7 +1894,7 @@ mod suite {
         // 5. Upward autoscroll reaching top (row <= 2) -> triggers reverse pagination
         view.update(cx, |shell, cx| {
             reset_viewport(shell, Some(10), true);
-            if let Some(st) = shell.table_scroll_state(sid) {
+            if let Some(st) = shell.table_scroll_state(sid, cx) {
                 let base = st
                     .tab(ActiveTab::Filtered)
                     .list_handle
@@ -1955,7 +1957,7 @@ mod suite {
         cx.run_until_parked();
 
         // 1. Verify painted vertical scrollbar track & body bounds include the >=58px header offset
-        let (vsb_bounds, body_bounds, expected_max_h) = view.read_with(cx, |shell, _cx| {
+        let (vsb_bounds, body_bounds, expected_max_h) = view.read_with(cx, |shell, cx| {
             let s = shell.active_session().expect("s");
             let visible_cols: Vec<_> = s
                 .view
@@ -1968,7 +1970,7 @@ mod suite {
                 .collect();
             let total_w = total_visible_columns_width(&visible_cols);
             let st = shell
-                .table_scroll_state(sid)
+                .table_scroll_state(sid, cx)
                 .expect("scroll")
                 .tab(ActiveTab::Filtered);
             let vsb = st
@@ -2029,9 +2031,9 @@ mod suite {
         });
         cx.run_until_parked();
 
-        view.read_with(cx, |shell, _cx| {
+        view.read_with(cx, |shell, cx| {
             let h = shell
-                .table_scroll_state(sid)
+                .table_scroll_state(sid, cx)
                 .expect("scroll")
                 .tab(ActiveTab::Filtered)
                 .h_scroll_offset;
@@ -2047,15 +2049,15 @@ mod suite {
             shell.toggle_middle_autoscroll(300.0, 200.0, cx);
             // Release middle button with 0 displacement -> stays active in click-toggle mode
             shell.end_pointer_drag(cx);
-            assert!(shell.is_autoscroll_active());
+            assert!(shell.is_autoscroll_active(cx));
             // Move pointer below anchor once so velocity > 0 downward
             shell.update_pointer_drag(300.0, 280.0, cx);
         });
         cx.run_until_parked();
 
-        let v_after_move = view.read_with(cx, |shell, _cx| {
+        let v_after_move = view.read_with(cx, |shell, cx| {
             shell
-                .table_scroll_state(sid)
+                .table_scroll_state(sid, cx)
                 .expect("scroll")
                 .tab(ActiveTab::Filtered)
                 .vertical_offset_px()
@@ -2071,9 +2073,9 @@ mod suite {
             .expect("frame 1");
         assert!(frames_1 >= 1);
         cx.run_until_parked();
-        let v_after_frame1 = view.read_with(cx, |shell, _cx| {
+        let v_after_frame1 = view.read_with(cx, |shell, cx| {
             shell
-                .table_scroll_state(sid)
+                .table_scroll_state(sid, cx)
                 .expect("scroll")
                 .tab(ActiveTab::Filtered)
                 .vertical_offset_px()
@@ -2088,9 +2090,9 @@ mod suite {
             .expect("frame 2");
         assert!(frames_2 >= 1);
         cx.run_until_parked();
-        let v_after_frame2 = view.read_with(cx, |shell, _cx| {
+        let v_after_frame2 = view.read_with(cx, |shell, cx| {
             shell
-                .table_scroll_state(sid)
+                .table_scroll_state(sid, cx)
                 .expect("scroll")
                 .tab(ActiveTab::Filtered)
                 .vertical_offset_px()
@@ -2104,7 +2106,7 @@ mod suite {
         view.update(cx, |shell, cx| {
             assert!(shell.dispatch_action(AppAction::DismissTopLayer, cx));
             assert!(
-                !shell.is_autoscroll_active(),
+                !shell.is_autoscroll_active(cx),
                 "DismissTopLayer (Escape) must cancel click-toggled autoscroll"
             );
         });
@@ -2113,7 +2115,7 @@ mod suite {
         view.update(cx, |shell, cx| {
             shell.toggle_middle_autoscroll(300.0, 200.0, cx);
             shell.end_pointer_drag(cx);
-            assert!(shell.is_autoscroll_active());
+            assert!(shell.is_autoscroll_active(cx));
             shell.handle_table_scroll_wheel(
                 &ScrollEvent {
                     position: point(px(300.0), px(200.0)),
@@ -2124,7 +2126,7 @@ mod suite {
                 cx,
             );
             assert!(
-                !shell.is_autoscroll_active(),
+                !shell.is_autoscroll_active(cx),
                 "Scroll wheel must cancel click-toggled autoscroll"
             );
         });
@@ -2133,7 +2135,7 @@ mod suite {
         view.update(cx, |shell, cx| {
             shell.toggle_middle_autoscroll(300.0, 200.0, cx);
             shell.end_pointer_drag(cx);
-            assert!(shell.is_autoscroll_active());
+            assert!(shell.is_autoscroll_active(cx));
         });
         cx.run_until_parked();
         cx.simulate_mouse_down(
@@ -2147,9 +2149,9 @@ mod suite {
             Modifiers::default(),
         );
         cx.run_until_parked();
-        view.read_with(cx, |shell, _cx| {
+        view.read_with(cx, |shell, cx| {
             assert!(
-                !shell.is_autoscroll_active(),
+                !shell.is_autoscroll_active(cx),
                 "Left-click must cancel click-toggled autoscroll"
             );
         });
@@ -2158,7 +2160,7 @@ mod suite {
         view.update(cx, |shell, cx| {
             shell.toggle_middle_autoscroll(300.0, 200.0, cx);
             shell.end_pointer_drag(cx);
-            assert!(shell.is_autoscroll_active());
+            assert!(shell.is_autoscroll_active(cx));
         });
         cx.run_until_parked();
         cx.simulate_mouse_down(
@@ -2172,9 +2174,9 @@ mod suite {
             Modifiers::default(),
         );
         cx.run_until_parked();
-        view.read_with(cx, |shell, _cx| {
+        view.read_with(cx, |shell, cx| {
             assert!(
-                !shell.is_autoscroll_active(),
+                !shell.is_autoscroll_active(cx),
                 "Right-click must cancel click-toggled autoscroll"
             );
         });
@@ -2793,11 +2795,13 @@ mod suite {
             // 5(b) continued: Closing final session clears search_input, search_focused, and SourceSwitcher
             assert!(shell.dispatch_action(AppAction::CloseProjectPicker, cx));
             assert!(shell.dispatch_action(AppAction::FocusSearch, cx));
-            shell.search_input.set_text("level:error");
+            shell
+                .search_input_entity
+                .update(cx, |i, cx| i.set_text("level:error", cx));
             assert!(shell.search_focused);
             assert!(shell.dispatch_action(AppAction::CloseSession(0), cx));
             assert!(shell.sessions().is_empty());
-            assert!(shell.search_input.text().is_empty());
+            assert!(shell.search_input(cx).text().is_empty());
             assert!(!shell.search_focused);
             assert!(!shell.overlays().is_open(OverlayLayer::SourceSwitcher));
         });
@@ -3071,7 +3075,6 @@ mod suite {
                 "QuitApp must cancel active SSH sessions"
             );
             assert!(shell.remote_modal_entity().is_none());
-            assert_eq!(shell.remote_modal_state().subview, RemoteSubView::List);
             assert_eq!(
                 shell.workspace_store().open_workspace_ids,
                 vec![ws2.id, ws1.id],
@@ -4029,7 +4032,7 @@ mod suite {
             let session = shell.active_session().expect("session");
             let q = &session.view.search.query;
             assert!(q.ends_with(':'), "Expected key ending with ':', got '{q}'");
-            assert_eq!(shell.search_input().text(), q.as_str());
+            assert_eq!(shell.search_input(cx).text(), q.as_str());
             assert_eq!(shell.search_input_entity.read(cx).text(), q.as_str());
             assert!(session.view.search.autocomplete.is_open);
             assert_eq!(

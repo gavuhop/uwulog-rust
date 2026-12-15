@@ -105,7 +105,7 @@ mod modal_integration_tests {
 
         view.read_with(cx, |shell, _| {
             assert!(!shell.overlays().is_open(OverlayLayer::LaunchModal));
-            assert!(shell.launch_modal_draft().is_none());
+            assert!(shell.active_modal.is_none());
             let cfg = &shell
                 .active_session()
                 .expect("active session")
@@ -474,7 +474,7 @@ mod modal_integration_tests {
         cx.simulate_click(save_km_btn.center(), gpui::Modifiers::default());
         view.read_with(cx, |shell, _| {
             assert!(!shell.overlays().is_open(OverlayLayer::KeymapModal));
-            assert!(shell.keymap_modal_state().is_none());
+            assert!(shell.active_modal.is_none());
             assert_eq!(
                 shell
                     .keymap()
@@ -636,10 +636,12 @@ mod modal_integration_tests {
         view.update(cx, |shell, cx| {
             assert!(shell.sessions().is_empty());
             assert!(shell.dispatch_action(AppAction::OpenLaunchModal, cx));
-            if let Some(draft) = shell.launch_modal_draft_mut() {
+            if let Some(crate::workspace::ActiveModal::Launch(ref modal)) = shell.active_modal {
+                let mut draft = modal.read(cx).draft().clone();
                 draft.source_type = SourceType::Process;
                 draft.command_str = "echo welcome-launch".to_string();
                 draft.working_dir = "/tmp/stage5-welcome-launch".to_string();
+                modal.update(cx, |m, cx| m.set_draft(draft, cx));
             }
             assert!(shell.dispatch_action(AppAction::ApplyLaunchModal, cx));
             assert!(!shell.overlays().is_open(OverlayLayer::LaunchModal));
@@ -659,9 +661,11 @@ mod modal_integration_tests {
         // 2. Updating working_dir on an active session must call sync_location() before to_workspace()
         view.update(cx, |shell, cx| {
             assert!(shell.dispatch_action(AppAction::OpenLaunchModal, cx));
-            if let Some(draft) = shell.launch_modal_draft_mut() {
+            if let Some(crate::workspace::ActiveModal::Launch(ref modal)) = shell.active_modal {
+                let mut draft = modal.read(cx).draft().clone();
                 draft.command_str = "echo updated-launch".to_string();
                 draft.working_dir = "/tmp/stage5-synced-dir".to_string();
+                modal.update(cx, |m, cx| m.set_draft(draft, cx));
             }
             assert!(shell.dispatch_action(AppAction::ApplyLaunchModal, cx));
             let session = shell.active_session().expect("active session");
@@ -700,12 +704,11 @@ mod modal_integration_tests {
         view.update(cx, |shell, cx| {
             assert!(shell.dispatch_action(AppAction::OpenWorkspace(Box::new(ws)), cx));
             assert!(shell.dispatch_action(AppAction::OpenColumnsModal, cx));
-            if let Some(draft) = shell
-                .active_session_mut()
-                .and_then(|s| s.view.shared.columns.draft.as_mut())
-            {
-                draft.columns.swap(0, 1);
-                draft.columns[0].visible = false;
+            if let Some(ActiveModal::Columns(ref m)) = shell.active_modal {
+                m.update(cx, |modal, _cx| {
+                    modal.draft_mut().columns.swap(0, 1);
+                    modal.draft_mut().columns[0].visible = false;
+                });
             }
             assert!(shell.dispatch_action(AppAction::ApplyColumnsModal, cx));
             let session = shell.active_session().expect("active session");
@@ -746,7 +749,11 @@ mod modal_integration_tests {
             let (has_err, cmd_text) = match shell.active_modal {
                 Some(ActiveModal::Launch(ref m)) => {
                     let r = m.read(cx);
-                    (r.validation_error().is_some(), r.inputs().command.text().to_string())
+                    (
+                        r.validation_error().is_some(),
+                        r.field_text(super::launch::LaunchModalField::Command, cx)
+                            .to_string(),
+                    )
                 }
                 _ => (false, String::new()),
             };
@@ -943,6 +950,52 @@ mod modal_integration_tests {
                 && f32::from(last_row_bounds.top()) >= f32::from(list_bounds.top()) - 2.0,
             "last item must be fully visible inside the scroll container when scrolled to bottom (last_row={last_row_bounds:?}, list={list_bounds:?})"
         );
+    }
+
+    #[gpui::test]
+    fn about_modal_escape_clears_active_modal_and_restores_focus(cx: &mut gpui::TestAppContext) {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let _rt_guard = rt.enter();
+        let (view, cx) = cx.add_window_view(GpuiShellRoot::new);
+
+        let ws = Workspace::new(
+            "about-esc-focus",
+            WorkspaceLocation::local("/tmp/about-esc-focus"),
+            SourceType::Process,
+        );
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::OpenWorkspace(Box::new(ws)), cx));
+        });
+        cx.refresh().expect("refresh workspace");
+
+        // Open AboutModal and verify active_modal is set
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::OpenAboutModal, cx));
+            assert!(matches!(shell.active_modal, Some(ActiveModal::About(_))));
+        });
+        cx.refresh().expect("refresh about modal");
+
+        // Dismiss via DismissTopLayer (Escape path) and verify active_modal is cleared
+        // and focus is NOT trapped on the dismissed AboutModal across subsequent frames.
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::DismissTopLayer, cx));
+            assert!(!shell.overlays().is_open(OverlayLayer::AboutModal));
+            assert!(
+                shell.active_modal.is_none(),
+                "DismissTopLayer must clear active_modal for AboutModal"
+            );
+        });
+        cx.refresh().expect("refresh after dismissing about modal");
+
+        // Verify focusing search input works on subsequent frames (not hijacked by invisible AboutModal)
+        view.update(cx, |shell, cx| {
+            assert!(shell.dispatch_action(AppAction::FocusSearch, cx));
+        });
+        cx.refresh().expect("refresh after focusing filter");
+        view.read_with(cx, |shell, _| {
+            assert!(shell.is_search_focused());
+            assert!(shell.active_modal.is_none());
+        });
     }
 
     // =========================================================================

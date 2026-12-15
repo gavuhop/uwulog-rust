@@ -389,7 +389,7 @@ impl KeymapManager {
         &self.bindings
     }
 
-    /// Thuật toán phân giải (Resolver Engine) cốt lõi dùng chung cho mọi backend (egui, testing).
+    /// Thuật toán phân giải (Resolver Engine) cốt lõi dùng chung cho mọi backend (gpui, testing).
     /// Duyệt ngược từ ngữ cảnh hiện tại (`active_context`), sau đó lần theo cây phân cấp `context.parent()`
     /// cho đến `Global`.
     pub fn resolve_matching<F>(

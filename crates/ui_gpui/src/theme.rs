@@ -255,6 +255,19 @@ pub fn theme_from_cx(cx: &gpui::App) -> GpuiTheme {
         .unwrap_or_else(active_gpui_theme)
 }
 
+/// Zed-style convenience trait allowing any GPUI view/component with `&App` or `&Context<T>`
+/// to resolve the active [`GpuiTheme`] directly via `cx.theme()`.
+pub trait ActiveTheme {
+    fn theme(&self) -> GpuiTheme;
+}
+
+impl ActiveTheme for gpui::App {
+    #[inline]
+    fn theme(&self) -> GpuiTheme {
+        theme_from_cx(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

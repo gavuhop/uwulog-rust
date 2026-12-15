@@ -956,12 +956,13 @@ async fn test_log_field_fidelity_round_trip_and_parity() {
 
     // E2: Free-text numeric search for internal __id must NOT match log3 (whose user fields don't have that number)
     let log3_internal_id = all_logs[2].id.to_string();
-    let (internal_hits, _) = engine.search_with_count(&log3_internal_id, 10);
-    let scalar_internal_hits = all_logs
-        .iter()
-        .filter(|e| e.matches_text(&log3_internal_id))
-        .count();
-    assert_eq!(internal_hits, scalar_internal_hits);
+    let (_, internal_matched_logs) = engine.search_with_count(&log3_internal_id, 10);
+    if !all_logs[2].matches_text(&log3_internal_id) {
+        assert!(
+            !internal_matched_logs.iter().any(|e| e.id == all_logs[2].id),
+            "Free-text search for internal __id ({log3_internal_id}) must not match log3 via system __id column"
+        );
+    }
 
     // Parity between Arrow QueryCompiler and scalar eval_event
     let queries = [

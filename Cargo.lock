@@ -6496,24 +6496,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "uwu-ui-conformance"
-version = "0.1.0"
-dependencies = [
- "clap",
- "gpui",
- "serde_json",
- "tokio",
- "uuid",
- "uwu-core-keymap",
- "uwu-core-schema",
- "uwu-core-workspace",
- "uwu-driver-transport",
- "uwu-icons",
- "uwu-ui-core",
- "uwu-ui-gpui",
-]
-
-[[package]]
 name = "uwu-ui-core"
 version = "0.1.0"
 dependencies = [

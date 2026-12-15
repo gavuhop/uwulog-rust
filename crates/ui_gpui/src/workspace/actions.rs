@@ -180,7 +180,6 @@ impl GpuiShellRoot {
             self.workspace_store
                 .upsert_viewer_prefs(viewer_key, viewer_prefs);
         }
-        self.columns_initial_compat = None;
         if matches!(self.active_modal, Some(ActiveModal::Columns(_))) {
             self.active_modal = None;
             self._modal_subscription = None;
@@ -252,8 +251,6 @@ impl GpuiShellRoot {
             self.spawn_search(cx);
             self.ensure_session_pump(cx);
         }
-        self.launch_modal_draft_compat = None;
-        self.launch_compat_dirty = false;
         if matches!(self.active_modal, Some(ActiveModal::Launch(_))) {
             self.active_modal = None;
             self._modal_subscription = None;
@@ -309,17 +306,8 @@ impl GpuiShellRoot {
                     }
                 }
                 if self.overlays.top() == Some(OverlayLayer::KeymapModal) {
-                    if self.keymap_compat_dirty {
-                        if let Some(compat_state) = self.keymap_modal_state_compat.clone() {
-                            if let Some(ActiveModal::Keymap(ref modal)) = self.active_modal {
-                                modal.update(cx, |m, cx| m.set_state(compat_state, cx));
-                            }
-                        }
-                        self.keymap_compat_dirty = false;
-                    }
                     if let Some(ActiveModal::Keymap(ref modal)) = self.active_modal {
                         let dismissed_sub = modal.update(cx, |m, cx| m.dismiss_top_layer(cx));
-                        self.keymap_modal_state_compat = Some(modal.read(cx).state().clone());
                         if dismissed_sub {
                             cx.notify();
                             return true;
@@ -327,16 +315,8 @@ impl GpuiShellRoot {
                     }
                 }
                 if self.overlays.top() == Some(OverlayLayer::RemoteServersModal) {
-                    if self.remote_compat_dirty {
-                        let compat_state = self.remote_modal_state_compat.clone();
-                        if let Some(ActiveModal::Remote(ref modal)) = self.active_modal {
-                            modal.update(cx, |m, cx| m.set_state(compat_state, cx));
-                        }
-                        self.remote_compat_dirty = false;
-                    }
                     if let Some(ActiveModal::Remote(ref modal)) = self.active_modal {
                         let stepped_back = modal.update(cx, |m, cx| m.dismiss_top_layer(cx));
-                        self.remote_modal_state_compat = modal.read(cx).state().clone();
                         if stepped_back {
                             cx.notify();
                             return true;
@@ -363,32 +343,20 @@ impl GpuiShellRoot {
                             self.source_switcher_state.reset();
                         }
                         OverlayLayer::LaunchModal => {
-                            self.launch_modal_draft_compat = None;
-                            self.launch_compat_dirty = false;
-                            if matches!(self.active_modal, Some(ActiveModal::Launch(_))) {
-                                self.active_modal = None;
-                                self._modal_subscription = None;
-                            }
+                            self.clear_active_modal_for_layer(OverlayLayer::LaunchModal);
                         }
                         OverlayLayer::ColumnsModal => {
                             if let Some(session) = self.active_session_mut() {
                                 session.view.shared.columns.close_modal();
                             }
-                            self.columns_initial_compat = None;
-                            if matches!(self.active_modal, Some(ActiveModal::Columns(_))) {
-                                self.active_modal = None;
-                                self._modal_subscription = None;
-                            }
+                            self.clear_active_modal_for_layer(OverlayLayer::ColumnsModal);
                         }
                         OverlayLayer::KeymapModal => {
-                            self.keymap_modal_state_compat = None;
-                            self.keymap_compat_dirty = false;
-                            if matches!(self.active_modal, Some(ActiveModal::Keymap(_))) {
-                                self.active_modal = None;
-                                self._modal_subscription = None;
-                            }
+                            self.clear_active_modal_for_layer(OverlayLayer::KeymapModal);
                         }
-                        OverlayLayer::AboutModal => {}
+                        OverlayLayer::AboutModal => {
+                            self.clear_active_modal_for_layer(OverlayLayer::AboutModal);
+                        }
                         OverlayLayer::RemoteServersModal => {
                             self.close_remote_servers_internal();
                         }
@@ -499,7 +467,6 @@ impl GpuiShellRoot {
                     self.search_focused = true;
                     self.pending_focus_restore = None;
                     self.sync_search_input_from_active_session(cx);
-                    self.search_input.select_all();
                     self.search_input_entity
                         .update(cx, |input, cx| input.select_all(cx));
                     self.refresh_search_autocomplete_for_active_session();
@@ -543,7 +510,6 @@ impl GpuiShellRoot {
                     None
                 };
                 if let Some(updated) = updated {
-                    self.search_input.set_text(updated.clone());
                     self.search_input_entity
                         .update(cx, |input, cx| input.set_text(updated, cx));
                     self.spawn_search(cx);
@@ -562,7 +528,6 @@ impl GpuiShellRoot {
                     None
                 };
                 if let Some(updated) = updated {
-                    self.search_input.set_text(updated.clone());
                     self.search_input_entity
                         .update(cx, |input, cx| input.set_text(updated, cx));
                     self.spawn_search(cx);
@@ -584,9 +549,6 @@ impl GpuiShellRoot {
                     false
                 };
                 if cleared {
-                    self.search_input.clear();
-                    self.search_input_entity
-                        .update(cx, |input, cx| input.clear(cx));
                     self.search_input_entity
                         .update(cx, |input, cx| input.clear(cx));
                     self.spawn_search(cx);
@@ -599,7 +561,7 @@ impl GpuiShellRoot {
             AppAction::CommitSearch => {
                 let pending_input = self
                     .search_focused
-                    .then(|| self.search_input.text().to_string());
+                    .then(|| self.search_input_entity.read(cx).text().to_string());
                 let committed = if let Some(session) = self.active_session_mut() {
                     if let Some(input_text) = pending_input {
                         if input_text != session.view.search.query {
@@ -697,7 +659,6 @@ impl GpuiShellRoot {
                     None
                 };
                 if let Some(updated) = updated {
-                    self.search_input.set_text(updated.clone());
                     self.search_input_entity
                         .update(cx, |input, cx| input.set_text(updated, cx));
                     self.autocomplete_scroll_handle.scroll_to_item(0);
@@ -813,10 +774,7 @@ impl GpuiShellRoot {
                     .active_session()
                     .map(|s| s.session.source_config.clone())
                     .unwrap_or_default();
-                self.launch_modal_draft_compat = Some(draft.clone());
-                self.launch_compat_dirty = false;
-                let modal = cx
-                    .new(|cx| LaunchModal::new(draft, self.keymap.clone(), self.theme.clone(), cx));
+                let modal = cx.new(|cx| LaunchModal::new(draft, self.keymap.clone(), cx));
                 let sub = cx.subscribe(&modal, |shell, _entity, event, cx| match event {
                     LaunchModalEvent::Apply(draft) => {
                         shell.apply_launch_config(draft.clone(), None, cx);
@@ -834,14 +792,9 @@ impl GpuiShellRoot {
             }
             AppAction::CloseLaunchModal => {
                 let was_open = self.overlays.is_open(OverlayLayer::LaunchModal)
-                    || self.launch_modal_draft_compat.is_some();
+                    || matches!(self.active_modal, Some(ActiveModal::Launch(_)));
                 self.overlays.close(OverlayLayer::LaunchModal);
-                self.launch_modal_draft_compat = None;
-                self.launch_compat_dirty = false;
-                if matches!(self.active_modal, Some(ActiveModal::Launch(_))) {
-                    self.active_modal = None;
-                    self._modal_subscription = None;
-                }
+                self.clear_active_modal_for_layer(OverlayLayer::LaunchModal);
                 if was_open {
                     self.restore_focus_after_overlay(window.as_deref_mut(), cx);
                     cx.notify();
@@ -849,14 +802,6 @@ impl GpuiShellRoot {
                 was_open
             }
             AppAction::ApplyLaunchModal => {
-                if self.launch_compat_dirty {
-                    if let Some(d) = self.launch_modal_draft_compat.clone() {
-                        if let Some(ActiveModal::Launch(ref modal)) = self.active_modal {
-                            modal.update(cx, |m, cx| m.set_draft(d, cx));
-                        }
-                    }
-                    self.launch_compat_dirty = false;
-                }
                 let draft = match self.active_modal {
                     Some(ActiveModal::Launch(ref modal)) => modal.read(cx).draft().clone(),
                     _ => {
@@ -893,8 +838,7 @@ impl GpuiShellRoot {
                 self.dismiss_transient_popups(cx);
                 self.capture_previous_focus_for_overlay(window.as_deref_mut(), cx);
                 self.search_focused = false;
-                let modal =
-                    cx.new(|cx| AboutModal::new(self.keymap.clone(), self.theme.clone(), cx));
+                let modal = cx.new(|cx| AboutModal::new(self.keymap.clone(), cx));
                 let sub = cx.subscribe(&modal, |shell, _entity, event, cx| match event {
                     AboutModalEvent::Close => {
                         shell.dispatch_action(AppAction::CloseAboutModal, cx);
@@ -910,10 +854,7 @@ impl GpuiShellRoot {
             AppAction::CloseAboutModal => {
                 let was_open = self.overlays.is_open(OverlayLayer::AboutModal);
                 self.overlays.close(OverlayLayer::AboutModal);
-                if matches!(self.active_modal, Some(ActiveModal::About(_))) {
-                    self.active_modal = None;
-                    self._modal_subscription = None;
-                }
+                self.clear_active_modal_for_layer(OverlayLayer::AboutModal);
                 if was_open {
                     self.restore_focus_after_overlay(window.as_deref_mut(), cx);
                     cx.notify();
@@ -938,20 +879,12 @@ impl GpuiShellRoot {
                     .draft
                     .map(|d| d.columns)
                     .unwrap_or_else(|| draft.columns.clone());
-                self.columns_initial_compat = Some(draft.columns.clone());
 
                 self.dismiss_transient_popups(cx);
                 self.capture_previous_focus_for_overlay(window.as_deref_mut(), cx);
                 self.search_focused = false;
-                let modal = cx.new(|cx| {
-                    ColumnsModal::new(
-                        draft,
-                        reset_columns,
-                        self.keymap.clone(),
-                        self.theme.clone(),
-                        cx,
-                    )
-                });
+                let modal =
+                    cx.new(|cx| ColumnsModal::new(draft, reset_columns, self.keymap.clone(), cx));
                 let sub = cx.subscribe(&modal, |shell, _entity, event, cx| match event {
                     ColumnsModalEvent::Apply(columns) => {
                         shell.apply_columns_list(Some(columns.clone()), None, cx);
@@ -972,11 +905,7 @@ impl GpuiShellRoot {
                 if let Some(session) = self.active_session_mut() {
                     session.view.shared.columns.close_modal();
                 }
-                self.columns_initial_compat = None;
-                if matches!(self.active_modal, Some(ActiveModal::Columns(_))) {
-                    self.active_modal = None;
-                    self._modal_subscription = None;
-                }
+                self.clear_active_modal_for_layer(OverlayLayer::ColumnsModal);
                 self.overlays.close(OverlayLayer::ColumnsModal);
                 if was_open {
                     self.restore_focus_after_overlay(window.as_deref_mut(), cx);
@@ -991,26 +920,13 @@ impl GpuiShellRoot {
                     }
                     _ => None,
                 };
-                let use_session_draft = match (
-                    self.active_session()
-                        .and_then(|s| s.view.shared.columns.draft.as_ref()),
-                    &self.columns_initial_compat,
-                    &modal_cols,
-                ) {
-                    (Some(sd), Some(init), Some(mc)) => mc == init && sd.columns != *init,
-                    (Some(_), _, None) => true,
-                    _ => false,
-                };
-                let cols = if use_session_draft { None } else { modal_cols };
-                self.apply_columns_list(cols, window, cx)
+                self.apply_columns_list(modal_cols, window, cx)
             }
             AppAction::OpenKeymapModal => {
                 self.dismiss_transient_popups(cx);
                 self.capture_previous_focus_for_overlay(window.as_deref_mut(), cx);
                 self.search_focused = false;
-                let modal = cx.new(|cx| KeymapModal::new(&self.keymap, self.theme.clone(), cx));
-                self.keymap_modal_state_compat = Some(modal.read(cx).state().clone());
-                self.keymap_compat_dirty = false;
+                let modal = cx.new(|cx| KeymapModal::new(&self.keymap, cx));
                 let sub = cx.subscribe(&modal, |shell, _entity, event, cx| match event {
                     KeymapModalEvent::Save(new_keymap) => {
                         shell.dispatch_action(AppAction::ApplyKeymapModal(new_keymap.clone()), cx);
@@ -1028,14 +944,9 @@ impl GpuiShellRoot {
             }
             AppAction::CloseKeymapModal => {
                 let was_open = self.overlays.is_open(OverlayLayer::KeymapModal)
-                    || self.keymap_modal_state_compat.is_some();
+                    || matches!(self.active_modal, Some(ActiveModal::Keymap(_)));
                 self.overlays.close(OverlayLayer::KeymapModal);
-                self.keymap_modal_state_compat = None;
-                self.keymap_compat_dirty = false;
-                if matches!(self.active_modal, Some(ActiveModal::Keymap(_))) {
-                    self.active_modal = None;
-                    self._modal_subscription = None;
-                }
+                self.clear_active_modal_for_layer(OverlayLayer::KeymapModal);
                 if was_open {
                     self.restore_focus_after_overlay(window.as_deref_mut(), cx);
                     cx.notify();
@@ -1049,12 +960,7 @@ impl GpuiShellRoot {
                     let _ = uwu_core_keymap::save_user_keymap(&self.keymap, None);
                 }
                 self.overlays.close(OverlayLayer::KeymapModal);
-                self.keymap_modal_state_compat = None;
-                self.keymap_compat_dirty = false;
-                if matches!(self.active_modal, Some(ActiveModal::Keymap(_))) {
-                    self.active_modal = None;
-                    self._modal_subscription = None;
-                }
+                self.clear_active_modal_for_layer(OverlayLayer::KeymapModal);
                 self.restore_focus_after_overlay(window.as_deref_mut(), cx);
                 cx.notify();
                 true
@@ -1197,7 +1103,7 @@ impl GpuiShellRoot {
             }
             AppAction::ScrollTableLeft => {
                 if self.active_session().is_some() {
-                    self.apply_horizontal_scroll_delta(-120.0);
+                    self.apply_horizontal_scroll_delta(-120.0, cx);
                     cx.notify();
                     true
                 } else {
@@ -1206,7 +1112,7 @@ impl GpuiShellRoot {
             }
             AppAction::ScrollTableRight => {
                 if self.active_session().is_some() {
-                    self.apply_horizontal_scroll_delta(120.0);
+                    self.apply_horizontal_scroll_delta(120.0, cx);
                     cx.notify();
                     true
                 } else {
@@ -1215,7 +1121,7 @@ impl GpuiShellRoot {
             }
             AppAction::ScrollTableLeftMost => {
                 if self.active_session().is_some() {
-                    self.apply_horizontal_scroll_delta(-999_999.0);
+                    self.apply_horizontal_scroll_delta(-999_999.0, cx);
                     cx.notify();
                     true
                 } else {
@@ -1375,9 +1281,6 @@ impl GpuiShellRoot {
                 };
                 if handled {
                     self.cell_context_menu = None;
-                    self.search_input.clear();
-                    self.search_input_entity
-                        .update(cx, |input, cx| input.clear(cx));
                     self.search_input_entity
                         .update(cx, |input, cx| input.clear(cx));
                     self.spawn_search(cx);

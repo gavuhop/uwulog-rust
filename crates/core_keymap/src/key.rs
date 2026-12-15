@@ -1,7 +1,7 @@
 //! Universal Keyboard Key Representation.
 //!
 //! Tách biệt hoàn toàn khái niệm phím bấm khỏi UI framework cụ thể,
-//! đồng thời cung cấp adapter chuyển đổi hai chiều cho `egui`.
+//! đồng thời cung cấp adapter chuyển đổi cho `gpui`.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;

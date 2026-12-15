@@ -20,7 +20,6 @@ use uwu_core_workspace::{
 use uwu_driver_transport::docker::DockerContainerInfo;
 use uwu_icons::{gpui_svg, IconName};
 use uwu_ui_core::actions::AppAction;
-use uwu_ui_core::overlay::{OverlayLayer, OverlayStack};
 use uwu_ui_core::session::GuiSession;
 
 const SWITCHER_MIN_WIDTH: f32 = 220.0;
@@ -131,32 +130,6 @@ pub fn compute_switcher_popup_dimensions(item_count: usize) -> (f32, f32) {
     let height =
         (count * SWITCHER_ROW_HEIGHT + 16.0).clamp(SWITCHER_MIN_HEIGHT, SWITCHER_MAX_HEIGHT);
     (width, height)
-}
-
-/// Renders the stateless Docker Source Switcher pill button in the header.
-/// Returns `None` when `session` is not a Docker workspace.
-pub fn render_docker_source_switcher_pill(
-    session: &GuiSession,
-    overlays: &OverlayStack,
-    theme: &GpuiTheme,
-) -> Option<AnyElement> {
-    render_docker_source_switcher_pill_interactive(
-        session,
-        overlays.is_open(OverlayLayer::SourceSwitcher),
-        theme,
-        None,
-    )
-}
-
-/// Renders the interactive Docker Source Switcher pill button placed after the project button.
-/// Returns `None` for non-Docker sessions.
-pub fn render_docker_source_switcher_pill_interactive(
-    session: &GuiSession,
-    is_open: bool,
-    theme: &GpuiTheme,
-    on_action: Option<SwitcherActionCallback>,
-) -> Option<AnyElement> {
-    render_docker_source_switcher_pill_with_bounds(session, is_open, theme, on_action, None, None)
 }
 
 /// Renders the interactive Docker Source Switcher pill button with optional bounds tracking.
@@ -298,48 +271,6 @@ pub fn render_source_switcher_empty_popup(
     }
 
     popover.render(theme, body.into_any_element())
-}
-
-/// Renders the stateless Source Switcher popup for tests and snapshots.
-pub fn render_source_switcher_popup(
-    session: &GuiSession,
-    active_containers: &[ActiveContainerSessionInfo],
-    scan_state: &SwitcherContainersState,
-    theme: &GpuiTheme,
-) -> AnyElement {
-    render_source_switcher_popup_interactive(
-        session,
-        active_containers,
-        scan_state,
-        None,
-        theme,
-        None,
-        None,
-    )
-}
-
-/// Renders the interactive Source Switcher popup displaying open container sessions,
-/// project candidate containers, and async scan/error states.
-#[allow(clippy::too_many_arguments)]
-pub fn render_source_switcher_popup_interactive(
-    session: &GuiSession,
-    active_containers: &[ActiveContainerSessionInfo],
-    scan_state: &SwitcherContainersState,
-    viewport_size: Option<(f32, f32)>,
-    theme: &GpuiTheme,
-    on_action: Option<SwitcherActionCallback>,
-    on_dismiss: Option<SwitcherDismissCallback>,
-) -> AnyElement {
-    render_source_switcher_popup_with_bounds(
-        session,
-        active_containers,
-        scan_state,
-        None,
-        viewport_size,
-        theme,
-        on_action,
-        on_dismiss,
-    )
 }
 
 /// Renders the interactive Source Switcher popup anchored to `anchor_bounds` when available.

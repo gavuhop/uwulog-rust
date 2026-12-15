@@ -203,20 +203,6 @@ fn value_color_for_kv(value: &str, is_null: bool, theme: &GpuiTheme) -> Hsla {
     theme.text.primary
 }
 
-/// Renders a single metadata field (e.g. Timestamp, Level) with muted key and styled value.
-pub fn render_meta_field(label: &str, value: &str, theme: &GpuiTheme) -> AnyElement {
-    let empty_terms = HashSet::new();
-    render_meta_field_interactive(
-        label,
-        value,
-        theme.text.primary,
-        &empty_terms,
-        theme,
-        None,
-        None,
-    )
-}
-
 /// Renders an interactive metadata field supporting custom value color, highlights,
 /// manual text selection (both key and value), and right-click menu.
 pub fn render_meta_field_interactive(
@@ -301,12 +287,6 @@ pub fn render_meta_field_interactive(
     }
 
     row.into_any_element()
-}
-
-/// Renders a parsed key-value field with syntax coloring and muted null badge when `is_null`.
-pub fn render_kv_field(key: &str, value: &str, is_null: bool, theme: &GpuiTheme) -> AnyElement {
-    let empty_terms = HashSet::new();
-    render_kv_field_interactive(key, value, is_null, &empty_terms, theme, None, None)
 }
 
 /// Renders an interactive parsed key-value field with value color coding, null badge,

@@ -150,9 +150,6 @@ impl GpuiShellRoot {
 
     pub(super) fn sync_search_input_from_active_session(&mut self, cx: &mut Context<Self>) {
         if let Some(query) = self.active_session().map(|s| s.view.search.query.clone()) {
-            if self.search_input.text() != query {
-                self.search_input.set_text(query.clone());
-            }
             if self.search_input_entity.read(cx).text() != query {
                 self.search_input_entity
                     .update(cx, |input, cx| input.set_text(query, cx));
@@ -181,7 +178,7 @@ impl GpuiShellRoot {
     }
 
     pub(super) fn sync_active_session_from_search_input(&mut self, cx: &mut Context<Self>) {
-        let new_query = self.search_input.text().to_string();
+        let new_query = self.search_input_entity.read(cx).text().to_string();
         let updated = if let Some(session) = self.active_session_mut() {
             session.view.search.query = new_query;
             session

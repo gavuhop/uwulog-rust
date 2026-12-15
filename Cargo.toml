@@ -13,7 +13,6 @@ members = [
     "crates/core_keymap",
     "crates/ui_core",
     "crates/ui_gpui",
-    "crates/ui_conformance",
     "crates/icons",
     "crates/benchmarks",
     "crates/cli",
@@ -64,7 +63,6 @@ uwu-core-workspace = { path = "crates/core_workspace" }
 uwu-core-engine = { path = "crates/core_engine" }
 uwu-core-keymap = { path = "crates/core_keymap", default-features = false }
 uwu-ui-core = { path = "crates/ui_core" }
-uwu-ui-gpui = { path = "crates/ui_gpui" }
 uwu-icons = { path = "crates/icons", default-features = false }
 
 # Tối ưu compile siêu tốc khi dev, dependencies mượt mà

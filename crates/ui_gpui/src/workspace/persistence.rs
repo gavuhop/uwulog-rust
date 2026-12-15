@@ -128,8 +128,6 @@ impl GpuiShellRoot {
 
         self.active_modal = None;
         self._modal_subscription = None;
-        self.remote_modal_state_compat.reset();
-        self.remote_compat_dirty = false;
         self.source_switcher_scan_task = None;
         self.source_switcher_state.reset();
 
@@ -214,7 +212,7 @@ impl GpuiShellRoot {
         }));
     }
 
-    pub(super) fn build_project_picker_sessions(&self) -> Vec<ProjectPickerSessionInfo> {
+    pub(crate) fn build_project_picker_sessions(&self) -> Vec<ProjectPickerSessionInfo> {
         let active_loc = self
             .sessions
             .get(self.active_session_index)
@@ -521,15 +519,11 @@ impl GpuiShellRoot {
         self.active_session_index = index;
         self.cell_context_menu = None;
         self.field_context_menu = None;
-        self.column_resize_drag = None;
         self.detail_resize_drag = None;
         self.header_drag_pointer_x = None;
         self.header_drag_pointer_y = None;
-        self.autoscroll = None;
-        self.autoscroll_pointer = None;
-        self.autoscroll_stepped_on_move = false;
-        self.vscrollbar_dragging = false;
-        self.hscrollbar_dragging = false;
+        self.log_table
+            .update(cx, |table, _| table.interaction_mut().clear_all_drags());
         self.pending_reverse_pagination_check = false;
         let is_docker_active = self.active_session().is_some_and(|s| {
             matches!(
@@ -552,22 +546,20 @@ impl GpuiShellRoot {
         let mut removed = self.sessions.remove(index);
         removed.session.stop_source();
         self.incremental_in_flight.remove(&removed.session.id);
-        self.table_scrolls.remove(&removed.session.id);
+        let removed_id = removed.session.id;
+        self.log_table.update(cx, |table, _| {
+            let state = table.interaction_mut();
+            state.scrolls.remove(&removed_id);
+            state.clear_all_drags();
+        });
         self.cell_context_menu = None;
         self.field_context_menu = None;
-        self.column_resize_drag = None;
         self.detail_resize_drag = None;
         self.header_drag_pointer_x = None;
         self.header_drag_pointer_y = None;
-        self.autoscroll = None;
-        self.autoscroll_pointer = None;
-        self.autoscroll_stepped_on_move = false;
-        self.vscrollbar_dragging = false;
-        self.hscrollbar_dragging = false;
 
         if self.sessions.is_empty() {
             self.active_session_index = 0;
-            self.search_input.clear();
             self.search_input_entity
                 .update(cx, |input, cx| input.clear(cx));
             self.search_focused = false;

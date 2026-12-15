@@ -1,11 +1,11 @@
 //! Pure GPUI Log Table Header (resizable & drag-reorderable columns — Stage 3).
 
+use super::{LogTableEvent, LogTableView};
 use crate::theme::{ui_rem, GpuiTheme, StyledTypography};
 use gpui::{
-    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled,
 };
-use std::rc::Rc;
 use std::time::Instant;
 use uwu_ui_core::animation::{Point2D, Rect2D};
 use uwu_ui_core::state::{ColumnItem, ColumnState};
@@ -15,33 +15,12 @@ pub const TABLE_HEADER_HEIGHT: f32 = 28.0;
 pub const MIN_COLUMN_WIDTH: f32 = 40.0;
 const MAX_COLUMN_WIDTH: f32 = 4096.0;
 
-/// Callback invoked when the user begins dragging a column header to reorder it.
-/// Arguments: `(column_name, column_width, pointer_x, pointer_y, window, app)`.
-pub type HeaderDragStartCallback =
-    Rc<dyn Fn(String, f32, f32, f32, &mut Window, &mut App) + 'static>;
-
-/// Callback invoked when the user begins dragging a column's right resize handle.
-/// Arguments: `(column_name, initial_width, pointer_x, window, app)`.
-pub type HeaderResizeStartCallback = Rc<dyn Fn(String, f32, f32, &mut Window, &mut App) + 'static>;
-
-/// Callback invoked when the pointer enters or leaves a column's right resize handle.
-/// Arguments: `(column_name, is_hovered, window, app)`.
-pub type HeaderResizeHoverCallback = Rc<dyn Fn(String, bool, &mut Window, &mut App) + 'static>;
-
 /// Active header column resize state tracked during pointer drag.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColumnResizeDrag {
     pub col_name: String,
     pub start_pointer_x: f32,
     pub start_width: f32,
-}
-
-/// Interactive callbacks for [`render_table_header_interactive`].
-#[derive(Default, Clone)]
-pub struct TableHeaderCallbacks {
-    pub on_drag_start: Option<HeaderDragStartCallback>,
-    pub on_resize_start: Option<HeaderResizeStartCallback>,
-    pub on_resize_hover: Option<HeaderResizeHoverCallback>,
 }
 
 /// Enforces uniform minimum (`40.0px`) and maximum (`4096.0px`) finite column widths.
@@ -142,326 +121,327 @@ pub fn compute_header_anim_offset_x(
     }
 }
 
-/// Renders the pure GPUI log table column header bar synchronized with `h_scroll_offset`.
-pub fn render_table_header(
-    visible_cols: &[ColumnItem],
-    columns: &ColumnState,
-    h_scroll_offset: f32,
-    theme: &GpuiTheme,
-) -> AnyElement {
-    render_table_header_interactive(
-        visible_cols,
-        columns,
-        h_scroll_offset,
-        None,
-        None,
-        theme,
-        TableHeaderCallbacks::default(),
-    )
-}
-
-/// Renders the interactive pure GPUI log table header with resize handles, drag-reorder triggers,
-/// drop-target edge highlights, and `MoveAnimationManager` visual offsets.
-pub fn render_table_header_interactive(
-    visible_cols: &[ColumnItem],
-    columns: &ColumnState,
-    h_scroll_offset: f32,
-    drag_pointer_x: Option<f32>,
-    active_resize_col: Option<&str>,
-    theme: &GpuiTheme,
-    callbacks: TableHeaderCallbacks,
-) -> AnyElement {
-    let scroll_x = if h_scroll_offset.is_finite() {
-        h_scroll_offset.max(0.0)
-    } else {
-        0.0
-    };
-    let dragged_name = columns.header_drag.as_ref().map(|d| d.name.as_str());
-    let is_any_dragging = dragged_name.is_some();
-    let dragged_idx = dragged_name.and_then(|d| visible_cols.iter().position(|c| c.name == d));
-    let spans = compute_column_spans(visible_cols, scroll_x);
-    let drop_target_idx = dragged_name
-        .zip(drag_pointer_x)
-        .and_then(|(dragged, px_x)| find_drop_target_idx(dragged, visible_cols, &spans, px_x));
-
-    let now = Instant::now();
-    let total_w = total_visible_columns_width(visible_cols);
-
-    let mut row = div()
-        .relative()
-        .left(px(-scroll_x))
-        .w(px(total_w))
-        .min_w_full()
-        .h(ui_rem(TABLE_HEADER_HEIGHT))
-        .flex()
-        .items_center();
-
-    for (col_idx, col) in visible_cols.iter().enumerate() {
-        let w = clamp_column_width(&col.name, col.width);
-        let span_start = spans.get(col_idx).map_or(0.0, |s| s.0);
-        let anim_offset_x = compute_header_anim_offset_x(columns, &col.name, span_start, w, now);
-
-        let is_dragged = dragged_name == Some(col.name.as_str());
-        let is_drop_target = drop_target_idx == Some(col_idx);
-        let drop_on_right = match (dragged_idx, is_drop_target) {
-            (Some(d), true) => Some(col_idx > d),
-            _ => None,
-        };
-
-        let hover_bg = theme.log.row_hover;
-        let text_color = if is_dragged || is_drop_target {
-            theme.text.primary
+impl LogTableView {
+    pub(super) fn set_hovered_resize_col(
+        &mut self,
+        col_name: String,
+        is_hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = if is_hovered {
+            if self.hovered_resize_col.as_deref() != Some(col_name.as_str()) {
+                self.hovered_resize_col = Some(col_name);
+                true
+            } else {
+                false
+            }
+        } else if self.hovered_resize_col.as_deref() == Some(col_name.as_str()) {
+            self.hovered_resize_col = None;
+            true
         } else {
-            theme.text.muted
+            false
         };
-        let pill_bg = if is_dragged {
-            theme.text.accent.opacity(0.24)
-        } else if is_drop_target {
-            theme.surfaces.surface1
-        } else if is_any_dragging {
-            theme.surfaces.surface0.opacity(0.65)
-        } else {
-            gpui::transparent_black()
-        };
-
-        let mut inner_pill = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .items_center()
-            .overflow_hidden();
-
-        if is_any_dragging {
-            inner_pill = inner_pill
-                .mx(px(2.0))
-                .my(px(2.0))
-                .px(px(6.0))
-                .rounded(px(3.0))
-                .bg(pill_bg);
-        } else {
-            inner_pill = inner_pill.px(px(8.0));
+        if changed {
+            cx.notify();
         }
+    }
 
-        inner_pill = inner_pill.child(
-            div()
+    /// Renders the interactive pure GPUI log table header with resize handles, drag-reorder triggers,
+    /// drop-target edge highlights, and `MoveAnimationManager` visual offsets.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_header(
+        &self,
+        visible_cols: &[ColumnItem],
+        anim_offsets: &[f32],
+        dragged_name: Option<&str>,
+        h_scroll_offset: f32,
+        drag_pointer_x: Option<f32>,
+        active_resize_col: Option<&str>,
+        theme: &GpuiTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scroll_x = if h_scroll_offset.is_finite() {
+            h_scroll_offset.max(0.0)
+        } else {
+            0.0
+        };
+        let is_any_dragging = dragged_name.is_some();
+        let dragged_idx = dragged_name.and_then(|d| visible_cols.iter().position(|c| c.name == d));
+        let spans = compute_column_spans(visible_cols, scroll_x);
+        let drop_target_idx = dragged_name
+            .zip(drag_pointer_x)
+            .and_then(|(dragged, px_x)| find_drop_target_idx(dragged, visible_cols, &spans, px_x));
+
+        let total_w = total_visible_columns_width(visible_cols);
+
+        let mut row = div()
+            .relative()
+            .left(px(-scroll_x))
+            .w(px(total_w))
+            .min_w_full()
+            .h(ui_rem(TABLE_HEADER_HEIGHT))
+            .flex()
+            .items_center();
+
+        for (col_idx, col) in visible_cols.iter().enumerate() {
+            let w = clamp_column_width(&col.name, col.width);
+            let anim_offset_x = anim_offsets.get(col_idx).copied().unwrap_or(0.0);
+
+            let is_dragged = dragged_name == Some(col.name.as_str());
+            let is_drop_target = drop_target_idx == Some(col_idx);
+            let drop_on_right = match (dragged_idx, is_drop_target) {
+                (Some(d), true) => Some(col_idx > d),
+                _ => None,
+            };
+
+            let hover_bg = theme.log.row_hover;
+            let text_color = if is_dragged || is_drop_target {
+                theme.text.primary
+            } else {
+                theme.text.muted
+            };
+            let pill_bg = if is_dragged {
+                theme.text.accent.opacity(0.24)
+            } else if is_drop_target {
+                theme.surfaces.surface1
+            } else if is_any_dragging {
+                theme.surfaces.surface0.opacity(0.65)
+            } else {
+                gpui::transparent_black()
+            };
+
+            let mut inner_pill = div()
+                .relative()
                 .flex_1()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_ui()
-                .ui_label_line_height()
-                .text_color(text_color)
-                .child(col.name.to_uppercase()),
-        );
+                .h_full()
+                .flex()
+                .items_center()
+                .overflow_hidden();
 
-        // Insertion edge indicator bar when this column is the active drop target
-        if let Some(on_right) = drop_on_right {
-            let mut edge = div()
+            if is_any_dragging {
+                inner_pill = inner_pill
+                    .mx(px(2.0))
+                    .my(px(2.0))
+                    .px(px(6.0))
+                    .rounded(px(3.0))
+                    .bg(pill_bg);
+            } else {
+                inner_pill = inner_pill.px(px(8.0));
+            }
+
+            inner_pill = inner_pill.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_ui()
+                    .ui_label_line_height()
+                    .text_color(text_color)
+                    .child(col.name.to_uppercase()),
+            );
+
+            // Insertion edge indicator bar when this column is the active drop target
+            if let Some(on_right) = drop_on_right {
+                let mut edge = div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(3.0))
+                    .bg(theme.text.primary);
+                edge = if on_right {
+                    edge.right_0()
+                } else {
+                    edge.left_0()
+                };
+                inner_pill = inner_pill.child(edge);
+            }
+
+            let drag_name = col.name.clone();
+            let mut cell = div()
+                .id(SharedString::from(format!("table-hdr-col-{col_idx}")))
+                .relative()
+                .left(px(anim_offset_x))
+                .w(px(w))
+                .min_w(px(w))
+                .max_w(px(w))
+                .h(ui_rem(TABLE_HEADER_HEIGHT))
+                .flex_shrink_0()
+                .bg(theme.surfaces.mantle)
+                .border_r_1()
+                .border_color(theme.borders.border)
+                .flex()
+                .items_center()
+                .overflow_hidden();
+
+            cell = if is_any_dragging {
+                cell.cursor_grabbing()
+            } else {
+                cell.cursor_grab().hover(move |s| s.bg(hover_bg))
+            };
+            cell = cell.child(inner_pill).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(LogTableEvent::BeginHeaderDrag {
+                        col_name: drag_name.clone(),
+                        width: w,
+                        pointer_x: f32::from(event.position.x),
+                        pointer_y: f32::from(event.position.y),
+                    });
+                }),
+            );
+
+            // Right-edge 7px interactive resize handle with active/hover 2px accent indicator
+            let is_resize_active = active_resize_col == Some(col.name.as_str());
+            let hover_name = col.name.clone();
+            let resize_name = col.name.clone();
+            let mut resize_handle = div()
+                .id(SharedString::from(format!("table-hdr-resize-{col_idx}")))
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .w(px(3.0))
-                .bg(theme.text.primary);
-            edge = if on_right {
-                edge.right_0()
-            } else {
-                edge.left_0()
-            };
-            inner_pill = inner_pill.child(edge);
+                .right_0()
+                .w(px(7.0))
+                .cursor_col_resize()
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    this.set_hovered_resize_col(hover_name.clone(), *hovered, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(LogTableEvent::BeginColumnResize {
+                            col_name: resize_name.clone(),
+                            start_width: w,
+                            pointer_x: f32::from(event.position.x),
+                        });
+                    }),
+                );
+
+            if is_resize_active {
+                resize_handle = resize_handle.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(2.0))
+                        .bg(theme.text.accent),
+                );
+            }
+
+            cell = cell.child(resize_handle);
+            row = row.child(cell);
         }
 
-        let mut cell = div()
-            .id(SharedString::from(format!("table-hdr-col-{col_idx}")))
-            .relative()
-            .left(px(anim_offset_x))
-            .w(px(w))
-            .min_w(px(w))
-            .max_w(px(w))
+        div()
+            .id("table-header-bar")
+            .w_full()
             .h(ui_rem(TABLE_HEADER_HEIGHT))
             .flex_shrink_0()
+            .overflow_hidden()
             .bg(theme.surfaces.mantle)
-            .border_r_1()
-            .border_color(theme.borders.border)
-            .flex()
-            .items_center()
-            .overflow_hidden();
+            .border_b_1()
+            .border_color(theme.borders.border_subtle)
+            .child(row)
+            .into_any_element()
+    }
 
-        cell = if is_any_dragging {
-            cell.cursor_grabbing()
+    /// Renders full-height interactive vertical column divider & resize bars aligned with
+    /// `visible_cols` and `h_scroll_offset`. Uses the exact same flex-row column layout and
+    /// `border_r_1()` geometry as [`Self::render_header`] so vertical dividers stay
+    /// pixel-aligned with header borders across all DPI scale factors and fractional widths.
+    pub(super) fn render_column_dividers(
+        &self,
+        visible_cols: &[ColumnItem],
+        h_scroll_offset: f32,
+        active_resize_col: Option<&str>,
+        theme: &GpuiTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scroll_x = if h_scroll_offset.is_finite() {
+            h_scroll_offset.max(0.0)
         } else {
-            cell.cursor_grab().hover(move |s| s.bg(hover_bg))
+            0.0
         };
-        cell = cell.child(inner_pill);
+        let total_w = total_visible_columns_width(visible_cols);
 
-        if let Some(ref on_drag_start) = callbacks.on_drag_start {
-            let cb = Rc::clone(on_drag_start);
-            let name = col.name.clone();
-            cell = cell.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                cx.stop_propagation();
-                cb(
-                    name.clone(),
-                    w,
-                    f32::from(event.position.x),
-                    f32::from(event.position.y),
-                    window,
-                    cx,
-                );
-            });
-        }
-
-        // Right-edge 7px interactive resize handle with active/hover 2px accent indicator
-        let is_resize_active = active_resize_col == Some(col.name.as_str());
-        let mut resize_handle = div()
-            .id(SharedString::from(format!("table-hdr-resize-{col_idx}")))
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right_0()
-            .w(px(7.0))
-            .cursor_col_resize();
-
-        if is_resize_active {
-            resize_handle = resize_handle.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(2.0))
-                    .bg(theme.text.accent),
-            );
-        }
-
-        if let Some(ref on_resize_hover) = callbacks.on_resize_hover {
-            let cb = Rc::clone(on_resize_hover);
-            let name = col.name.clone();
-            resize_handle = resize_handle.on_hover(move |hovered, window, cx| {
-                cb(name.clone(), *hovered, window, cx);
-            });
-        }
-
-        if let Some(ref on_resize_start) = callbacks.on_resize_start {
-            let cb = Rc::clone(on_resize_start);
-            let name = col.name.clone();
-            resize_handle =
-                resize_handle.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                    cx.stop_propagation();
-                    cb(name.clone(), w, f32::from(event.position.x), window, cx);
-                });
-        }
-
-        cell = cell.child(resize_handle);
-        row = row.child(cell);
-    }
-
-    div()
-        .id("table-header-bar")
-        .w_full()
-        .h(ui_rem(TABLE_HEADER_HEIGHT))
-        .flex_shrink_0()
-        .overflow_hidden()
-        .bg(theme.surfaces.mantle)
-        .border_b_1()
-        .border_color(theme.borders.border_subtle)
-        .child(row)
-        .into_any_element()
-}
-
-/// Renders full-height interactive vertical column divider & resize bars aligned with
-/// `visible_cols` and `h_scroll_offset`. Uses the exact same flex-row column layout and
-/// `border_r_1()` geometry as [`render_table_header_interactive`] so vertical dividers stay
-/// pixel-aligned with header borders across all DPI scale factors and fractional widths.
-pub fn render_column_dividers(
-    visible_cols: &[ColumnItem],
-    h_scroll_offset: f32,
-    active_resize_col: Option<&str>,
-    theme: &GpuiTheme,
-    on_resize_start: Option<HeaderResizeStartCallback>,
-    on_resize_hover: Option<HeaderResizeHoverCallback>,
-) -> AnyElement {
-    let scroll_x = if h_scroll_offset.is_finite() {
-        h_scroll_offset.max(0.0)
-    } else {
-        0.0
-    };
-    let total_w = total_visible_columns_width(visible_cols);
-
-    let mut row = div()
-        .relative()
-        .left(px(-scroll_x))
-        .w(px(total_w))
-        .min_w_full()
-        .h_full()
-        .flex()
-        .items_stretch();
-
-    for (col_idx, col) in visible_cols.iter().enumerate() {
-        let w = clamp_column_width(&col.name, col.width);
-        let is_active = active_resize_col == Some(col.name.as_str());
-
-        let mut col_wrap = div()
+        let mut row = div()
             .relative()
-            .w(px(w))
-            .min_w(px(w))
-            .max_w(px(w))
+            .left(px(-scroll_x))
+            .w(px(total_w))
+            .min_w_full()
             .h_full()
-            .flex_shrink_0()
-            .border_r_1()
-            .border_color(theme.borders.border);
+            .flex()
+            .items_stretch();
 
-        if is_active {
-            col_wrap = col_wrap.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(2.0))
-                    .bg(theme.text.accent),
-            );
+        for (col_idx, col) in visible_cols.iter().enumerate() {
+            let w = clamp_column_width(&col.name, col.width);
+            let is_active = active_resize_col == Some(col.name.as_str());
+
+            let mut col_wrap = div()
+                .relative()
+                .w(px(w))
+                .min_w(px(w))
+                .max_w(px(w))
+                .h_full()
+                .flex_shrink_0()
+                .border_r_1()
+                .border_color(theme.borders.border);
+
+            if is_active {
+                col_wrap = col_wrap.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(2.0))
+                        .bg(theme.text.accent),
+                );
+            }
+
+            let hover_name = col.name.clone();
+            let resize_name = col.name.clone();
+            let strip = div()
+                .id(SharedString::from(format!("table-col-divider-{col_idx}")))
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(-3.0))
+                .w(px(7.0))
+                .cursor_col_resize()
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    this.set_hovered_resize_col(hover_name.clone(), *hovered, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(LogTableEvent::BeginColumnResize {
+                            col_name: resize_name.clone(),
+                            start_width: w,
+                            pointer_x: f32::from(event.position.x),
+                        });
+                    }),
+                );
+
+            col_wrap = col_wrap.child(strip);
+            row = row.child(col_wrap);
         }
 
-        let mut strip = div()
-            .id(SharedString::from(format!("table-col-divider-{col_idx}")))
+        div()
             .absolute()
             .top_0()
-            .bottom_0()
-            .right(px(-3.0))
-            .w(px(7.0))
-            .cursor_col_resize();
-
-        if let Some(ref hover_cb) = on_resize_hover {
-            let cb = Rc::clone(hover_cb);
-            let name = col.name.clone();
-            strip = strip.on_hover(move |hovered, window, cx| {
-                cb(name.clone(), *hovered, window, cx);
-            });
-        }
-
-        if let Some(ref start_cb) = on_resize_start {
-            let cb = Rc::clone(start_cb);
-            let name = col.name.clone();
-            strip = strip.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                cx.stop_propagation();
-                cb(name.clone(), w, f32::from(event.position.x), window, cx);
-            });
-        }
-
-        col_wrap = col_wrap.child(strip);
-        row = row.child(col_wrap);
+            .left_0()
+            .size_full()
+            .overflow_hidden()
+            .child(row)
+            .into_any_element()
     }
-
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .overflow_hidden()
-        .child(row)
-        .into_any_element()
 }
 
 /// Renders the floating column drag ghost pill tracking `(pointer_x, pointer_y)`.

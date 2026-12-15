@@ -136,16 +136,6 @@ pub fn build_cell_menu_items(ctx: &CellMenuContext<'_>) -> Vec<CellMenuItem> {
     items
 }
 
-/// Renders a floating table cell context menu anchored at `(anchor_x, anchor_y)`.
-pub fn render_cell_context_menu(
-    items: &[CellMenuItem],
-    anchor_x: f32,
-    anchor_y: f32,
-    theme: &GpuiTheme,
-) -> AnyElement {
-    render_cell_context_menu_interactive(items, anchor_x, anchor_y, None, theme, None, None)
-}
-
 /// Renders an interactive viewport-clamped floating cell context menu with click & dismiss handlers.
 pub fn render_cell_context_menu_interactive(
     items: &[CellMenuItem],

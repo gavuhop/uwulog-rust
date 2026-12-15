@@ -1,4 +1,4 @@
-//! Generic Theme struct shared across `egui` (`Theme<Color32>`) and `gpui` (`Theme<Hsla>`).
+//! Generic Theme struct mapping palette tokens to GPUI colors (`Theme<Hsla>`).
 
 use super::color::Rgba8;
 use super::tokens::*;
@@ -37,7 +37,7 @@ pub struct Theme<C = Rgba8> {
 }
 
 impl<C: Copy> Theme<C> {
-    /// Chuyển đổi toàn bộ bảng màu sang một kiểu màu đích `T` (ví dụ `egui::Color32` hoặc `gpui::Hsla`).
+    /// Chuyển đổi toàn bộ bảng màu sang một kiểu màu đích `T` (ví dụ `gpui::Hsla`).
     pub fn map_colors<T>(&self, f: impl Fn(C) -> T) -> Theme<T> {
         Theme {
             id: self.id.clone(),
