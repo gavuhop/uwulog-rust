@@ -210,6 +210,7 @@ impl Default for ViewerPrefs {
 pub struct SavedColumnConfig {
     pub name: String,
     pub visible: bool,
+    /// Độ rộng cột (px). Riêng cột `message`: `0.0` là quy ước Auto-fill theo phần dư viewport.
     pub width: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_role: Option<String>,

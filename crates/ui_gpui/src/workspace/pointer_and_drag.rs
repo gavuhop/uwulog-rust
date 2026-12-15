@@ -171,6 +171,25 @@ impl GpuiShellRoot {
         cx.notify();
     }
 
+    pub fn apply_auto_fit_column(&mut self, col_name: String, width: f32, cx: &mut Context<Self>) {
+        self.cell_context_menu = None;
+        self.log_table.update(cx, |table, _| {
+            let state = table.interaction_mut();
+            state.column_resize_drag = None;
+        });
+        if let Some(session) = self.active_session_mut() {
+            session.view.shared.columns.clear_header_drag();
+            session.view.shared.columns.table_animations.reset();
+            session
+                .view
+                .shared
+                .columns
+                .set_column_width(&col_name, width);
+            session.view.shared.columns.schedule_save_after_drag();
+        }
+        cx.notify();
+    }
+
     pub fn begin_header_drag(
         &mut self,
         col_name: String,

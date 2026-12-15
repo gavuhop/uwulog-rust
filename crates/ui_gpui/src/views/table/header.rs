@@ -13,6 +13,8 @@ use uwu_ui_core::state::{ColumnItem, ColumnState};
 pub const TABLE_HEADER_HEIGHT: f32 = 28.0;
 
 pub const MIN_COLUMN_WIDTH: f32 = 40.0;
+/// Minimum width of the `message` column when in Auto-fill mode (`width == 0.0`).
+pub const DEFAULT_MESSAGE_MIN_WIDTH: f32 = 350.0;
 const MAX_COLUMN_WIDTH: f32 = 4096.0;
 
 /// Active header column resize state tracked during pointer drag.
@@ -49,21 +51,49 @@ pub fn compute_column_spans(visible_cols: &[ColumnItem], h_scroll_offset: f32) -
     spans
 }
 
-/// Computes effective display columns for rendering, preserving each column's exact
-/// clamped pixel width without overriding user-resized widths or auto-expanding the last column.
+/// Computes effective display columns for rendering:
+/// - Preserves exact clamped pixel widths for all columns with `width > 0.0`.
+/// - When the canonical `message` column has `width == 0.0` (the Auto-fill sentinel), expands it
+///   to fill any remaining horizontal `viewport_width` (never shrinking below `350.0px`).
 pub fn resolve_effective_columns(
     visible_cols: &[ColumnItem],
     _sample_ts: Option<&str>,
-    _viewport_width: f32,
+    viewport_width: f32,
 ) -> Vec<ColumnItem> {
-    visible_cols
+    let mut auto_msg_idx: Option<usize> = None;
+    let mut resolved: Vec<ColumnItem> = visible_cols
         .iter()
-        .map(|col| {
+        .enumerate()
+        .map(|(idx, col)| {
             let mut c = col.clone();
-            c.width = clamp_column_width(&c.name, c.width);
+            if c.width == 0.0
+                && uwu_core_schema::StandardField::from_alias(&c.name)
+                    == Some(uwu_core_schema::StandardField::Message)
+            {
+                auto_msg_idx = Some(idx);
+                c.width = DEFAULT_MESSAGE_MIN_WIDTH;
+            } else {
+                c.width = clamp_column_width(&c.name, c.width);
+            }
             c
         })
-        .collect()
+        .collect();
+
+    if let Some(msg_idx) = auto_msg_idx {
+        if viewport_width.is_finite() && viewport_width > 0.0 {
+            let other_width: f32 = resolved
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != msg_idx)
+                .map(|(_, c)| c.width)
+                .sum();
+            let remaining = (viewport_width - other_width).max(0.0);
+            let target = DEFAULT_MESSAGE_MIN_WIDTH.max(remaining);
+            resolved[msg_idx].width = clamp_column_width(&resolved[msg_idx].name, target);
+        }
+    }
+
+    resolved
 }
 
 /// Computes total content width of all visible columns.
@@ -311,13 +341,21 @@ impl LogTableView {
                 }))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        cx.emit(LogTableEvent::BeginColumnResize {
-                            col_name: resize_name.clone(),
-                            start_width: w,
-                            pointer_x: f32::from(event.position.x),
-                        });
+                        if event.click_count >= 2 {
+                            let width = this.compute_auto_fit_width(&resize_name, window, cx);
+                            cx.emit(LogTableEvent::AutoFitColumn {
+                                col_name: resize_name.clone(),
+                                width,
+                            });
+                        } else {
+                            cx.emit(LogTableEvent::BeginColumnResize {
+                                col_name: resize_name.clone(),
+                                start_width: w,
+                                pointer_x: f32::from(event.position.x),
+                            });
+                        }
                     }),
                 );
 
@@ -419,13 +457,21 @@ impl LogTableView {
                 }))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        cx.emit(LogTableEvent::BeginColumnResize {
-                            col_name: resize_name.clone(),
-                            start_width: w,
-                            pointer_x: f32::from(event.position.x),
-                        });
+                        if event.click_count >= 2 {
+                            let width = this.compute_auto_fit_width(&resize_name, window, cx);
+                            cx.emit(LogTableEvent::AutoFitColumn {
+                                col_name: resize_name.clone(),
+                                width,
+                            });
+                        } else {
+                            cx.emit(LogTableEvent::BeginColumnResize {
+                                col_name: resize_name.clone(),
+                                start_width: w,
+                                pointer_x: f32::from(event.position.x),
+                            });
+                        }
                     }),
                 );
 
@@ -523,30 +569,40 @@ mod tests {
     }
 
     #[test]
-    fn resolve_effective_columns_preserves_exact_user_widths_without_auto_expanding() {
+    fn resolve_effective_columns_expands_auto_message_and_preserves_explicit_widths() {
         let cols = vec![
             ColumnItem {
                 name: "timestamp".to_string(),
                 visible: true,
-                width: 85.0,
+                width: 150.0,
             },
             ColumnItem {
                 name: "level".to_string(),
                 visible: true,
-                width: 48.0,
+                width: 56.0,
             },
             ColumnItem {
                 name: "message".to_string(),
                 visible: true,
-                width: 240.0,
+                width: 0.0,
             },
         ];
 
-        let effective = resolve_effective_columns(&cols, Some("2026-12-13T05:47:34+07:00"), 1920.0);
-        assert_eq!(effective.len(), 3);
-        assert_eq!(effective[0].width, 85.0);
-        assert_eq!(effective[1].width, 48.0);
-        assert_eq!(effective[2].width, 240.0);
+        // Wide viewport: auto message (0.0) expands to fill remaining width (1280 - 206 = 1074)
+        let effective_wide = resolve_effective_columns(&cols, None, 1280.0);
+        assert_eq!(effective_wide[0].width, 150.0);
+        assert_eq!(effective_wide[1].width, 56.0);
+        assert_eq!(effective_wide[2].width, 1074.0);
+
+        // Narrow viewport: auto message never shrinks below 350.0
+        let effective_narrow = resolve_effective_columns(&cols, None, 400.0);
+        assert_eq!(effective_narrow[2].width, 350.0);
+
+        // Explicit message width (even 350.0) is preserved without auto-expanding
+        let mut explicit_cols = cols;
+        explicit_cols[2].width = 350.0;
+        let effective_locked = resolve_effective_columns(&explicit_cols, None, 1920.0);
+        assert_eq!(effective_locked[2].width, 350.0);
     }
 
     #[test]

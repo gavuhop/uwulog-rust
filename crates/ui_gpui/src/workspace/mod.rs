@@ -258,6 +258,9 @@ impl GpuiShellRoot {
             } => {
                 this.begin_column_resize(col_name.clone(), *start_width, *pointer_x, cx);
             }
+            LogTableEvent::AutoFitColumn { col_name, width } => {
+                this.apply_auto_fit_column(col_name.clone(), *width, cx);
+            }
         })
         .detach();
 

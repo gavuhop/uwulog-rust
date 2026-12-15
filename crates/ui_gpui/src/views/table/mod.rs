@@ -242,6 +242,10 @@ pub enum LogTableEvent {
         start_width: f32,
         pointer_x: f32,
     },
+    AutoFitColumn {
+        col_name: String,
+        width: f32,
+    },
 }
 
 /// Per-session scroll handles, column resize, scrollbar drag, and middle-mouse autoscroll state
@@ -306,6 +310,83 @@ impl LogTableView {
     #[inline]
     pub(crate) fn interaction_mut(&mut self) -> &mut TableInteractionState {
         &mut self.interaction
+    }
+
+    /// Measures the optimal auto-fit width for `col_name` across the header label and
+    /// currently visible viewport rows (stripping ANSI codes), clamped to `[MIN_COLUMN_WIDTH, 600.0]`.
+    pub(crate) fn compute_auto_fit_width(&self, col_name: &str, window: &Window, cx: &App) -> f32 {
+        const AUTO_FIT_MAX_WIDTH: f32 = 600.0;
+        const CELL_HORIZONTAL_PADDING: f32 = 20.0;
+
+        let rem = window.rem_size();
+        let ui_font_size = rem * (crate::theme::FONT_SIZE_PRIMARY / 16.0);
+        let buf_font_size = rem * (crate::theme::FONT_SIZE_BUFFER / 16.0);
+        let ui_font = crate::theme::ui_font();
+        let buf_font = crate::theme::buffer_font();
+        let text_system = window.text_system();
+
+        let header_label = SharedString::from(col_name.to_uppercase());
+        let header_run = gpui::TextRun {
+            len: header_label.len(),
+            font: ui_font,
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let mut max_text_w = f32::from(
+            text_system
+                .shape_line(header_label, ui_font_size, &[header_run], None)
+                .width,
+        );
+
+        if let Some(shell_entity) = self.shell.upgrade() {
+            let shell = shell_entity.read(cx);
+            if let Some(session) = shell.active_session() {
+                let sid = session.session.id;
+                let tab = session.view.active_tab;
+                let stream = session.view.stream(tab);
+                let total_rows = stream.cached_logs.len();
+                let (start, end) = self
+                    .interaction
+                    .scrolls
+                    .get(&sid)
+                    .and_then(|s| s.tab(tab).last_visible_range.get())
+                    .map(|(s, e)| (s.min(total_rows), e.min(total_rows)))
+                    .unwrap_or((0, total_rows.min(50)));
+
+                for row_idx in start..end {
+                    if let Some(ev) = stream.cached_logs.get(row_idx) {
+                        let (display_text, _) = cell::extract_cell_content(ev, col_name);
+                        let plain = uwu_core_util::strip_ansi(&display_text);
+                        if plain.is_empty() {
+                            continue;
+                        }
+                        let text = SharedString::from(plain.into_owned());
+                        let run = gpui::TextRun {
+                            len: text.len(),
+                            font: buf_font.clone(),
+                            color: gpui::black(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let w = f32::from(
+                            text_system
+                                .shape_line(text, buf_font_size, &[run], None)
+                                .width,
+                        );
+                        if w > max_text_w {
+                            max_text_w = w;
+                        }
+                    }
+                }
+            }
+        }
+
+        (max_text_w + CELL_HORIZONTAL_PADDING)
+            .ceil()
+            .clamp(header::MIN_COLUMN_WIDTH, AUTO_FIT_MAX_WIDTH)
     }
 }
 

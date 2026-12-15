@@ -4704,4 +4704,137 @@ mod suite {
         let _ = std::fs::remove_dir_all(&dir1);
         let _ = std::fs::remove_dir_all(&dir2);
     }
+
+    #[gpui::test]
+    fn double_click_auto_fit_and_message_auto_fill_behavior(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton};
+        use std::collections::HashMap;
+        use uwu_core_schema::{LogColor, LogEvent};
+
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let _rt_guard = rt.enter();
+
+        let (view, cx) = cx.add_window_view(GpuiShellRoot::new);
+        cx.simulate_window_resize(cx.window_handle(), size(px(1280.0), px(720.0)));
+
+        view.update(cx, |shell, cx| {
+            let mut session = sample_session();
+            let mut f1 = HashMap::new();
+            f1.insert(
+                "service".to_string(),
+                serde_json::json!("\x1b[32mauth-gateway-primary-service\x1b[0m"),
+            );
+            let mut f2 = HashMap::new();
+            f2.insert("service".to_string(), serde_json::json!("billing"));
+
+            let ev1 = LogEvent::new("2026-12-15T18:00:00Z", LogColor::Green, "short msg", f1);
+            let ev2 = LogEvent::new("2026-12-15T18:00:01Z", LogColor::Green, "X".repeat(300), f2);
+            session
+                .view
+                .shared
+                .columns
+                .sync_discovered_keys(&[ev1.clone(), ev2.clone()]);
+            if let Some(svc) = session
+                .view
+                .shared
+                .columns
+                .columns
+                .iter_mut()
+                .find(|c| c.name == "service")
+            {
+                svc.visible = true;
+                svc.width = 60.0;
+            }
+            let stream = session.view.stream_mut(ActiveTab::Filtered);
+            stream.cached_logs.push_back(ev1);
+            stream.cached_logs.push_back(ev2);
+            // Move `service` before `message` so both `service` (idx 2) and `message` (idx 3) are visible
+            let svc_idx = session
+                .view
+                .shared
+                .columns
+                .columns
+                .iter()
+                .position(|c| c.name == "service")
+                .unwrap();
+            let msg_idx = session
+                .view
+                .shared
+                .columns
+                .columns
+                .iter()
+                .position(|c| c.name == "message")
+                .unwrap();
+            session.view.shared.columns.reorder(svc_idx, msg_idx);
+            shell.sessions.push(session);
+            shell.active_session_index = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // 1. Double-click on `service` column body divider (timestamp 150 + level 56 + service 60 = 266)
+        let svc_pt = point(px(266.0), px(180.0));
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: svc_pt,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_up(svc_pt, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+
+        view.read_with(cx, |shell, _| {
+            let cols = &shell.active_session().unwrap().view.shared.columns.columns;
+            let svc = cols.iter().find(|c| c.name == "service").unwrap();
+            assert!(
+                svc.width > 120.0 && svc.width <= 600.0,
+                "service width should auto-fit cleanly without ANSI inflation, got {}",
+                svc.width
+            );
+        });
+
+        // 2. Move `message` before `service` so `message`'s right divider sits away from the right-edge v-scrollbar,
+        //    then double-click `message`'s divider to auto-fit and cap at 600px, locking user_resized = true.
+        let msg_edge_x = view.update(cx, |shell, cx| {
+            let cols = &mut shell.active_session_mut().unwrap().view.shared.columns;
+            let msg_idx = cols
+                .columns
+                .iter()
+                .position(|c| c.name == "message")
+                .unwrap();
+            let svc_idx = cols
+                .columns
+                .iter()
+                .position(|c| c.name == "service")
+                .unwrap();
+            cols.reorder(msg_idx, svc_idx);
+            let svc_w = cols
+                .columns
+                .iter()
+                .find(|c| c.name == "service")
+                .unwrap()
+                .width;
+            cx.notify();
+            1280.0 - svc_w
+        });
+        cx.run_until_parked();
+
+        let msg_pt = point(px(msg_edge_x), px(180.0));
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: msg_pt,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_up(msg_pt, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+
+        view.read_with(cx, |shell, _| {
+            let cols = &shell.active_session().unwrap().view.shared.columns.columns;
+            let msg = cols.iter().find(|c| c.name == "message").unwrap();
+            assert_eq!(msg.width, 600.0);
+        });
+    }
 }

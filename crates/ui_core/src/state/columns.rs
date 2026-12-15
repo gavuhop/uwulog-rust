@@ -2,15 +2,19 @@ use std::collections::HashSet;
 use uwu_core_schema::LogEvent;
 use uwu_core_workspace::SavedColumnConfig;
 
-const DEFAULT_ROLES: [(&str, f32); 3] = [("timestamp", 150.0), ("level", 56.0), ("message", 350.0)];
+/// Độ rộng mặc định của 3 cột chuẩn:
+/// - `message = 0.0` là giá trị đặc biệt (Auto-fill): khi render sẽ tự giãn lấp phần dư viewport
+///   (tối thiểu `350px`). Hễ user kéo tay hoặc double-click `message`, `width` trở thành `> 0.0`
+///   và được giữ cố định đúng theo kích thước user chọn.
+const DEFAULT_ROLES: [(&str, f32); 3] = [("timestamp", 150.0), ("level", 56.0), ("message", 0.0)];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct ColumnItem {
     /// Tên key gốc của trường log (ví dụ: "timestamp", "level", "message", "source", "latency_ms", "user_id")
     pub name: String,
     /// Trạng thái bật/tắt hiển thị
     pub visible: bool,
-    /// Độ rộng ban đầu
+    /// Độ rộng cột (px). Với `message`, `0.0` nghĩa là Auto-fill theo chiều rộng viewport.
     pub width: f32,
 }
 
@@ -127,10 +131,16 @@ impl ColumnState {
     ) -> Vec<ColumnItem> {
         let mut new_cols = Vec::with_capacity(source_cols.len().max(3));
         for (slot_idx, slot_key) in default_slots.iter().enumerate() {
-            let width = source_cols
-                .iter()
-                .find(|c| c.name == *slot_key)
-                .map_or(DEFAULT_ROLES[slot_idx].1, |c| c.width);
+            let default_w = DEFAULT_ROLES[slot_idx].1;
+            let width = if default_w == 0.0 {
+                // Reset `message` về 0.0 để bật lại chế độ Auto-fill theo viewport
+                0.0
+            } else {
+                source_cols
+                    .iter()
+                    .find(|c| c.name == *slot_key)
+                    .map_or(default_w, |c| c.width)
+            };
             new_cols.push(ColumnItem {
                 name: slot_key.clone(),
                 visible: true,
@@ -880,5 +890,59 @@ mod tests {
         s_alias.sync_discovered_keys(&[LogEvent::new("t3", LogColor::Green, "m", f_alias)]);
         let lvl_col = s_alias.columns.iter().find(|c| c.name == "lvl").unwrap();
         assert!((lvl_col.width - 88.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_message_auto_width_zero_persists_and_resets_to_defaults() {
+        let mut s = ColumnState::default();
+        assert_eq!(
+            s.columns
+                .iter()
+                .find(|c| c.name == "message")
+                .unwrap()
+                .width,
+            0.0
+        );
+
+        // User drags `message` to 350.0 (even if it equals min-width, > 0.0 locks it)
+        s.set_column_width("message", 350.0);
+        assert_eq!(
+            s.columns
+                .iter()
+                .find(|c| c.name == "message")
+                .unwrap()
+                .width,
+            350.0
+        );
+
+        let saved = s.to_saved_columns();
+        assert_eq!(
+            saved.iter().find(|c| c.name == "message").unwrap().width,
+            350.0
+        );
+
+        let mut restored = ColumnState::default();
+        restored.restore_from_saved(&saved);
+        assert_eq!(
+            restored
+                .columns
+                .iter()
+                .find(|c| c.name == "message")
+                .unwrap()
+                .width,
+            350.0
+        );
+
+        // Reset restores `message` back to 0.0 (Auto-fill)
+        restored.reset_to_defaults();
+        assert_eq!(
+            restored
+                .columns
+                .iter()
+                .find(|c| c.name == "message")
+                .unwrap()
+                .width,
+            0.0
+        );
     }
 }
