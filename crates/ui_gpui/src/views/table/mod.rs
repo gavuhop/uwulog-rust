@@ -30,7 +30,7 @@ use uwu_ui_core::state::{ActiveTab, ColumnItem, ScrollAlign};
 
 pub const TABLE_ROW_HEIGHT: f32 = 24.0;
 pub const MIN_SCROLLBAR_THUMB_SIZE: f32 = 24.0;
-pub const SCROLLBAR_THICKNESS: f32 = 8.0;
+pub const SCROLLBAR_THICKNESS: f32 = 12.0;
 
 /// Computed thumb offset & size for a custom vertical or horizontal scrollbar.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -819,8 +819,9 @@ impl LogTableView {
                     .left(px(1.0))
                     .w(px(SCROLLBAR_THICKNESS))
                     .h(px(geom.thumb_size))
-                    .rounded(px(4.0))
-                    .bg(theme.surfaces.surface1.opacity(0.85)),
+                    .rounded(px(SCROLLBAR_THICKNESS * 0.5))
+                    .bg(theme.surfaces.surface1.opacity(0.75))
+                    .hover(|s| s.bg(theme.surfaces.surface1)),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -873,8 +874,9 @@ impl LogTableView {
                     .top(px(1.0))
                     .h(px(SCROLLBAR_THICKNESS))
                     .w(px(geom.thumb_size))
-                    .rounded(px(4.0))
-                    .bg(theme.surfaces.surface1.opacity(0.85)),
+                    .rounded(px(SCROLLBAR_THICKNESS * 0.5))
+                    .bg(theme.surfaces.surface1.opacity(0.75))
+                    .hover(|s| s.bg(theme.surfaces.surface1)),
             )
             .on_mouse_down(
                 MouseButton::Left,
