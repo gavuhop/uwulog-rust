@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use uwu_core_schema::LogEvent;
 
 pub const RAW_STREAM_LIMIT: usize = 500;
@@ -28,7 +29,7 @@ pub enum ScrollCommand {
 /// Trạng thái dùng chung cho một bảng hiển thị luồng log (cả tab Filtered và Unfiltered).
 #[derive(Clone, Debug)]
 pub struct LogStreamView {
-    pub cached_logs: Vec<LogEvent>,
+    pub cached_logs: VecDeque<LogEvent>,
     pub selected_log: Option<LogEvent>,
     pub is_auto_scroll: bool,
     pub first_visible_row: Option<usize>,
@@ -41,7 +42,7 @@ pub struct LogStreamView {
 impl LogStreamView {
     pub fn new(is_auto_scroll: bool) -> Self {
         Self {
-            cached_logs: Vec::new(),
+            cached_logs: VecDeque::new(),
             selected_log: None,
             is_auto_scroll,
             first_visible_row: None,
@@ -52,7 +53,8 @@ impl LogStreamView {
         }
     }
 
-    /// Nối thêm log mới: khi Live thì giữ tối đa `limit` dòng mới nhất (drain đầu);
+    /// Nối thêm log mới: khi Live thì giữ tối đa `limit` dòng mới nhất (drain đầu O(1) trên VecDeque,
+    /// đẩy việc drop hàng nghìn `LogEvent` bị evict sang background thread để không khựng UI thread);
     /// khi Paused thì chỉ điền thêm tối đa tới `limit` để không xê dịch dòng đầu đang đọc.
     pub fn append_logs(&mut self, logs: Vec<LogEvent>, limit: usize) -> usize {
         if logs.is_empty() {
@@ -63,7 +65,16 @@ impl LogStreamView {
             self.cached_logs.extend(logs);
             if self.cached_logs.len() > limit {
                 let overflow = self.cached_logs.len() - limit;
-                self.cached_logs.drain(0..overflow);
+                if overflow >= 256 {
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let evicted: Vec<LogEvent> = self.cached_logs.drain(0..overflow).collect();
+                        handle.spawn_blocking(move || drop(evicted));
+                    } else {
+                        self.cached_logs.drain(0..overflow);
+                    }
+                } else {
+                    self.cached_logs.drain(0..overflow);
+                }
             }
             count
         } else {
@@ -82,9 +93,10 @@ impl LogStreamView {
         self.reached_oldest = reached_oldest;
         let count = older.len();
         if count > 0 {
-            let mut new_cache = older;
-            new_cache.extend(std::mem::take(&mut self.cached_logs));
-            self.cached_logs = new_cache;
+            self.cached_logs.reserve(count);
+            for ev in older.into_iter().rev() {
+                self.cached_logs.push_front(ev);
+            }
             self.pending_scroll = Some(ScrollCommand::MaintainOffset(count));
         }
     }

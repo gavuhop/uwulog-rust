@@ -140,6 +140,7 @@ mod suite {
                 total_matched: 2,
                 logs: vec![sample_log(10, "live-1"), sample_log(11, "live-2")],
                 is_count_exact: true,
+                scanned_total: 2,
             });
         });
 
@@ -738,6 +739,7 @@ mod suite {
                     1500,
                     vec![sample_log(1, "err1"), sample_log(2, "err2")],
                     false,
+                    1500,
                 );
                 shell.sessions_mut().push(session);
                 shell
@@ -1221,7 +1223,7 @@ mod suite {
         session.session.engine.push_events(all_logs.clone());
 
         // Seed viewport with newest 20 logs (id 81..=100), paused
-        session.view.stream_mut(ActiveTab::Filtered).cached_logs = all_logs[80..].to_vec();
+        session.view.stream_mut(ActiveTab::Filtered).cached_logs = all_logs[80..].to_vec().into();
         session.view.stream_mut(ActiveTab::Filtered).is_auto_scroll = false;
 
         view.update(cx, |shell, cx| {
@@ -1259,10 +1261,14 @@ mod suite {
             assert!(!stream.is_loading_older);
             assert!(!stream.reached_oldest);
             assert_eq!(stream.cached_logs.len(), 50);
-            assert_eq!(stream.cached_logs.first().map(|e| e.id), Some(51));
-            assert_eq!(stream.cached_logs.last().map(|e| e.id), Some(100));
+            assert_eq!(stream.cached_logs.front().map(|e| e.id), Some(51));
+            assert_eq!(stream.cached_logs.back().map(|e| e.id), Some(100));
             // Verify strict monotonic ordering with zero duplicate IDs
-            assert!(stream.cached_logs.windows(2).all(|w| w[0].id < w[1].id));
+            assert!(stream
+                .cached_logs
+                .iter()
+                .zip(stream.cached_logs.iter().skip(1))
+                .all(|(a, b)| a.id < b.id));
         });
     }
 
@@ -1280,7 +1286,8 @@ mod suite {
         session.view.stream_mut(ActiveTab::Filtered).cached_logs = vec![
             make_stage3_log(1, "INFO", "hello resize"),
             make_stage3_log(2, "ERROR", "hello reorder"),
-        ];
+        ]
+        .into();
         view.update(cx, |shell, cx| {
             shell.sessions_mut().push(session);
             cx.notify();
@@ -1380,7 +1387,8 @@ mod suite {
         session.view.stream_mut(ActiveTab::Filtered).cached_logs = vec![
             make_stage3_log(1, "INFO", "divider drag row 1"),
             make_stage3_log(2, "WARN", "divider drag row 2"),
-        ];
+        ]
+        .into();
         view.update(cx, |shell, cx| {
             shell.sessions_mut().push(session);
             cx.notify();
@@ -1777,7 +1785,7 @@ mod suite {
         let sid = session.session.id;
         session.session.engine.push_events(all_logs.clone());
         // Seed viewport with newest 20 logs (id 81..=100), live at bottom
-        session.view.stream_mut(ActiveTab::Filtered).cached_logs = all_logs[80..].to_vec();
+        session.view.stream_mut(ActiveTab::Filtered).cached_logs = all_logs[80..].to_vec().into();
         session.view.stream_mut(ActiveTab::Filtered).is_auto_scroll = true;
 
         view.update(cx, |shell, cx| {
@@ -1802,7 +1810,7 @@ mod suite {
             assert!(!st.is_loading_older);
             assert!(st.reached_oldest);
             assert_eq!(st.cached_logs.len(), 100);
-            assert_eq!(st.cached_logs.first().map(|e| e.id), Some(1));
+            assert_eq!(st.cached_logs.front().map(|e| e.id), Some(1));
         });
 
         // Guard: calling ScrollToTop again when reached_oldest == true must NOT re-trigger
@@ -1824,7 +1832,7 @@ mod suite {
         let reset_viewport = |shell: &mut GpuiShellRoot, first_vis: Option<usize>, live: bool| {
             let s = shell.active_session_mut().expect("s");
             let st = s.view.stream_mut(ActiveTab::Filtered);
-            st.cached_logs = all_logs[80..].to_vec();
+            st.cached_logs = all_logs[80..].to_vec().into();
             st.reached_oldest = false;
             st.is_loading_older = false;
             st.is_auto_scroll = live;
@@ -3132,7 +3140,7 @@ mod suite {
                     };
                     logs.push(make_stage3_log(i, "ERROR", &msg));
                 }
-                session.view.stream_mut(ActiveTab::Filtered).cached_logs = logs;
+                session.view.stream_mut(ActiveTab::Filtered).cached_logs = logs.into();
             }
             cx.notify();
         });

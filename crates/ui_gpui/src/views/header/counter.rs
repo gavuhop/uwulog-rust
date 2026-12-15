@@ -143,13 +143,13 @@ mod tests {
         ));
         session.view.search.query = "level:warn".to_string();
         let qid = session.view.search.active_query_id;
-        session.apply_search_results(qid, 2, vec![sample_log(1), sample_log(2)], true);
+        session.apply_search_results(qid, 2, vec![sample_log(1), sample_log(2)], true, 2);
 
         let exact = build_log_counter_model(&session);
         assert!(exact.is_filtering);
         assert_eq!(exact.text, "2");
 
-        session.apply_search_results(qid, 1200, vec![sample_log(1), sample_log(2)], true);
+        session.apply_search_results(qid, 1200, vec![sample_log(1), sample_log(2)], true, 1200);
         let truncated = build_log_counter_model(&session);
         assert_eq!(truncated.text, "1,200");
 

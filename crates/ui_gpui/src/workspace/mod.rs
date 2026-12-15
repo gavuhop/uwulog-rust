@@ -87,7 +87,7 @@ const DEFAULT_WORKSPACE_CAPACITY: usize = 100_000;
 /// Default display window size when opening a workspace from Welcome view.
 const DEFAULT_WORKSPACE_DISPLAY_LIMIT: usize = 50_000;
 /// Tick interval for the active-work-gated reactive session pump (exits immediately when idle).
-const SESSION_PUMP_INTERVAL: Duration = Duration::from_millis(40);
+const SESSION_PUMP_INTERVAL: Duration = Duration::from_millis(33);
 
 /// Active modal entity hosted by [`GpuiShellRoot`]. Dropping this drops all modal state & tasks.
 pub(crate) enum ActiveModal {

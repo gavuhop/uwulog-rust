@@ -157,7 +157,10 @@ impl GuiViewState {
         for tab in &mut self.tabs {
             tab.reset();
         }
+        // Invalidate any in-flight SearchResultsReady / IncrementalLogsReady from before the reset
+        self.search.advance_query();
         self.shared.inspector.selected_log = None;
+        self.shared.columns.last_synced_schema_version = 0;
         self.search.last_synced_schema_version = 0;
         self.search.autocomplete.is_open = false;
         self.search.autocomplete.suggestions.clear();

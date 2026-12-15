@@ -124,7 +124,14 @@ impl GuiSession {
             .session
             .engine
             .search_with_count(&self.view.search.query, self.session.display_limit());
-        self.apply_search_results(self.view.search.active_query_id, matched, logs, true);
+        let scanned_total = self.session.engine.total_processed();
+        self.apply_search_results(
+            self.view.search.active_query_id,
+            matched,
+            logs,
+            true,
+            scanned_total,
+        );
     }
 
     /// Cập nhật kết quả tìm kiếm bất đồng bộ gửi về từ Background Search Worker (O(1))
@@ -134,19 +141,27 @@ impl GuiSession {
         total_matched: usize,
         logs: Vec<LogEvent>,
         is_count_exact: bool,
+        scanned_total: u64,
     ) {
         // Loại bỏ kết quả lỗi thời nếu người dùng đã gõ query mới hơn
         if query_id < self.view.search.active_query_id {
             return;
         }
 
+        let engine_schema_ver = self.session.engine.get_schema_version();
+        let schema = self.session.engine.get_schema();
+        self.view
+            .shared
+            .columns
+            .sync_discovered_key_names(schema.iter().map(|(k, _)| k.as_str()));
+        self.view.shared.columns.last_synced_schema_version = engine_schema_ver;
         self.sync_discovered_fields(&logs);
         let prev_processed = self.view.main_tab().last_processed_count();
-        let new_processed = self.session.engine.total_processed();
+        let new_processed = scanned_total;
         {
             let main = self.view.main_tab_mut();
             main.set_search_counts(total_matched, is_count_exact);
-            main.stream.cached_logs = logs;
+            main.stream.cached_logs = logs.into();
             main.stream.reached_oldest = false;
             if matches!(
                 main.stream.pending_scroll,
@@ -199,7 +214,16 @@ impl GuiSession {
     ) {
         if matched > 0 {
             if self.should_stream_filtered() {
-                self.sync_discovered_fields(&logs);
+                let engine_schema_ver = self.session.engine.get_schema_version();
+                if engine_schema_ver != self.view.shared.columns.last_synced_schema_version {
+                    let schema = self.session.engine.get_schema();
+                    self.view
+                        .shared
+                        .columns
+                        .sync_discovered_key_names(schema.iter().map(|(k, _)| k.as_str()));
+                    self.view.shared.columns.last_synced_schema_version = engine_schema_ver;
+                    self.sync_engine_schema_if_changed();
+                }
                 let limit = self.session.display_limit();
                 let main = self.view.main_tab_mut();
                 main.stream.append_logs(logs, limit);
@@ -365,7 +389,7 @@ impl GuiSession {
             return;
         }
         self.view.stream_mut(tab).unlatch();
-        let Some(before_id) = self.view.stream(tab).cached_logs.first().map(|e| e.id) else {
+        let Some(before_id) = self.view.stream(tab).cached_logs.front().map(|e| e.id) else {
             return;
         };
         let query = if is_unfiltered {
@@ -393,7 +417,7 @@ impl GuiSession {
 
     /// Trả về danh sách logs hiện đang được hiển thị theo tab tích cực (Filtered hoặc Unfiltered)
     #[inline]
-    pub fn active_logs(&self) -> &[LogEvent] {
+    pub fn active_logs(&self) -> &std::collections::VecDeque<LogEvent> {
         &self.view.stream(self.view.active_tab).cached_logs
     }
 
@@ -594,7 +618,7 @@ impl GuiSession {
             .get_unfiltered_events(target_id, RAW_STREAM_LIMIT);
         if let Some(raw) = self.view.raw_tab_mut() {
             raw.stream.reached_oldest = false;
-            raw.stream.cached_logs = unfiltered;
+            raw.stream.cached_logs = unfiltered.into();
             raw.stream.pending_scroll =
                 target_idx.map(|idx| ScrollCommand::Row(idx, Some(ScrollAlign::Center)));
         }

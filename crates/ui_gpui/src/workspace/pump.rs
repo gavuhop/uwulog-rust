@@ -22,7 +22,7 @@ impl GpuiShellRoot {
         if active.view.stream(tab).reached_oldest || active.view.stream(tab).is_loading_older {
             return false;
         }
-        let Some(before_id) = active.view.stream(tab).cached_logs.first().map(|e| e.id) else {
+        let Some(before_id) = active.view.stream(tab).cached_logs.front().map(|e| e.id) else {
             return false;
         };
 
@@ -79,7 +79,7 @@ impl GpuiShellRoot {
                 {
                     if let Some(raw) = session.view.raw_tab_mut() {
                         raw.stream.reached_oldest = false;
-                        raw.stream.cached_logs = unfiltered;
+                        raw.stream.cached_logs = unfiltered.into();
                         raw.stream.pending_scroll = target_idx
                             .map(|idx| ScrollCommand::Row(idx, Some(ScrollAlign::Center)));
                     }
@@ -123,6 +123,7 @@ impl GpuiShellRoot {
                 total_matched: phase1.total_matched,
                 logs: phase1.logs,
                 is_count_exact: phase1.is_count_exact,
+                scanned_total: phase1.scanned_total,
             });
 
             if let Some(task) = count_task {
@@ -313,6 +314,35 @@ impl GpuiShellRoot {
                     let want_filtered = session.should_stream_filtered() || is_filtering;
                     let want_unfiltered = session.should_stream_unfiltered();
                     if want_filtered || want_unfiltered {
+                        let main_stream = &session.view.main_tab().stream;
+                        let display_limit = session.session.display_limit();
+                        let filtered_spec = if want_filtered {
+                            if main_stream.is_auto_scroll {
+                                Some((display_limit, true))
+                            } else {
+                                Some((
+                                    display_limit.saturating_sub(main_stream.cached_logs.len()),
+                                    false,
+                                ))
+                            }
+                        } else {
+                            None
+                        };
+                        let unfiltered_spec = if want_unfiltered {
+                            session.view.raw_tab().map(|raw| {
+                                if raw.stream.is_auto_scroll {
+                                    (uwu_ui_core::state::RAW_STREAM_LIMIT, true)
+                                } else {
+                                    (
+                                        uwu_ui_core::state::RAW_STREAM_LIMIT
+                                            .saturating_sub(raw.stream.cached_logs.len()),
+                                        false,
+                                    )
+                                }
+                            })
+                        } else {
+                            None
+                        };
                         incremental_jobs.push((
                             sid,
                             Arc::clone(&session.session.engine),
@@ -320,8 +350,8 @@ impl GpuiShellRoot {
                             prev_processed,
                             session.view.search.active_query_id,
                             Arc::clone(&session.view.search.active_query_atomic),
-                            want_filtered,
-                            want_unfiltered,
+                            filtered_spec,
+                            unfiltered_spec,
                         ));
                     } else {
                         session
@@ -341,25 +371,17 @@ impl GpuiShellRoot {
             prev_processed,
             expected_query_id,
             cancel_token,
-            want_filtered,
-            want_unfiltered,
+            filtered_spec,
+            unfiltered_spec,
         ) in incremental_jobs
         {
             self.incremental_in_flight.insert(session_id);
             let tx = self.event_tx.clone();
             let run_incremental = move || {
-                let before = engine.total_processed();
-                let filtered_res = if want_filtered {
-                    Some(engine.filter_incremental(&query, prev_processed))
-                } else {
-                    None
-                };
-                let unfiltered_res = if want_unfiltered {
-                    Some(engine.filter_incremental("", prev_processed))
-                } else {
-                    None
-                };
-                let after = engine.total_processed();
+                let filtered_arg = filtered_spec
+                    .map(|(max_events, keep_newest)| (query.as_str(), max_events, keep_newest));
+                let (filtered_res, unfiltered_res, scanned_total) =
+                    engine.filter_incremental_dual(filtered_arg, unfiltered_spec, prev_processed);
 
                 if cancel_token.load(Ordering::Relaxed) != expected_query_id {
                     return;
@@ -369,24 +391,19 @@ impl GpuiShellRoot {
                     if !unfiltered_logs.is_empty() {
                         let _ = tx.send(AppEvent::IncrementalUnfilteredReady {
                             session_id,
+                            query_id: expected_query_id,
                             logs: unfiltered_logs,
                         });
                     }
                 }
 
                 let (matched, logs) = filtered_res.unwrap_or((0, Vec::new()));
-                let total_processed = if before == after {
-                    after
-                } else {
-                    before
-                        .max(prev_processed.saturating_add(matched as u64))
-                        .min(after)
-                };
                 let _ = tx.send(AppEvent::IncrementalLogsReady {
                     session_id,
+                    query_id: expected_query_id,
                     matched,
                     logs,
-                    total_processed,
+                    total_processed: scanned_total,
                 });
             };
 
@@ -427,14 +444,29 @@ impl GpuiShellRoot {
         match &event {
             AppEvent::IncrementalLogsReady {
                 session_id,
+                query_id,
                 total_processed,
                 ..
             } => {
                 let sid = *session_id;
                 self.incremental_in_flight.remove(&sid);
                 if let Some(session) = self.sessions.iter().find(|s| s.session.id == sid) {
+                    if *query_id != session.view.search.active_query_id {
+                        return;
+                    }
                     let last_processed = session.view.main_tab().last_processed_count();
                     if last_processed > 0 && *total_processed <= last_processed {
+                        return;
+                    }
+                }
+            }
+            AppEvent::IncrementalUnfilteredReady {
+                session_id,
+                query_id,
+                ..
+            } => {
+                if let Some(session) = self.sessions.iter().find(|s| s.session.id == *session_id) {
+                    if *query_id != session.view.search.active_query_id {
                         return;
                     }
                 }
@@ -442,9 +474,7 @@ impl GpuiShellRoot {
             AppEvent::SearchResultsReady { session_id, .. } => {
                 self.incremental_in_flight.remove(session_id);
             }
-            AppEvent::SearchCountUpdated { .. }
-            | AppEvent::IncrementalUnfilteredReady { .. }
-            | AppEvent::ReversePaginationReady { .. } => {}
+            AppEvent::SearchCountUpdated { .. } | AppEvent::ReversePaginationReady { .. } => {}
         }
         reduce_sessions(&mut self.sessions, event);
     }

@@ -185,6 +185,11 @@ pub fn next_log_id() -> u64 {
     NEXT_LOG_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Cấp phát trước một dải `count` ID liên tiếp tăng dần cho luồng ingestion song song.
+pub fn reserve_log_ids(count: u64) -> u64 {
+    NEXT_LOG_ID.fetch_add(count, Ordering::Relaxed)
+}
+
 /// Đặt lại bộ đếm ID (chủ yếu dùng cho unit test)
 pub fn reset_log_id_counter(val: u64) {
     NEXT_LOG_ID.store(val, Ordering::Relaxed);
@@ -330,6 +335,24 @@ impl LogEvent {
             color,
             timestamp: ts_str,
             timestamp_secs,
+            message: message.into(),
+            fields: fields.into(),
+        }
+    }
+
+    /// Khởi tạo `LogEvent` chưa gán ID (`id = 0`) và chưa parse timestamp (`timestamp_secs = None`),
+    /// dùng cho luồng ingestion song song (tránh tranh chấp `NEXT_LOG_ID` và tránh parse timestamp 2 lần).
+    pub fn new_unassigned(
+        timestamp: impl Into<String>,
+        color: LogColor,
+        message: impl Into<String>,
+        fields: impl Into<LogFields>,
+    ) -> Self {
+        Self {
+            id: 0,
+            color,
+            timestamp: timestamp.into(),
+            timestamp_secs: None,
             message: message.into(),
             fields: fields.into(),
         }

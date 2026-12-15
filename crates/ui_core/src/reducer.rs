@@ -12,9 +12,16 @@ pub fn reduce_sessions(sessions: &mut [GuiSession], event: AppEvent) {
             total_matched,
             logs,
             is_count_exact,
+            scanned_total,
         } => {
             if let Some(session) = find_session_mut(sessions, session_id) {
-                session.apply_search_results(query_id, total_matched, logs, is_count_exact);
+                session.apply_search_results(
+                    query_id,
+                    total_matched,
+                    logs,
+                    is_count_exact,
+                    scanned_total,
+                );
             }
         }
         AppEvent::SearchCountUpdated {
@@ -28,17 +35,26 @@ pub fn reduce_sessions(sessions: &mut [GuiSession], event: AppEvent) {
         }
         AppEvent::IncrementalLogsReady {
             session_id,
+            query_id,
             matched,
             logs,
             total_processed,
         } => {
             if let Some(session) = find_session_mut(sessions, session_id) {
-                session.apply_incremental_logs(matched, logs, total_processed);
+                if query_id == session.view.search.active_query_id {
+                    session.apply_incremental_logs(matched, logs, total_processed);
+                }
             }
         }
-        AppEvent::IncrementalUnfilteredReady { session_id, logs } => {
+        AppEvent::IncrementalUnfilteredReady {
+            session_id,
+            query_id,
+            logs,
+        } => {
             if let Some(session) = find_session_mut(sessions, session_id) {
-                session.apply_incremental_unfiltered(logs);
+                if query_id == session.view.search.active_query_id {
+                    session.apply_incremental_unfiltered(logs);
+                }
             }
         }
         AppEvent::ReversePaginationReady {

@@ -41,6 +41,7 @@ pub struct ColumnState {
     pub seen_keys: HashSet<String>,
     pub table_animations: crate::animation::MoveAnimationManager,
     pub layout_version: u64,
+    pub last_synced_schema_version: u64,
     default_slot_keys: [String; 3],
     saved_layout: Vec<SavedColumnConfig>,
     columns_dirty_for_save: bool,
@@ -59,6 +60,7 @@ impl Default for ColumnState {
             seen_keys: HashSet::new(),
             table_animations: crate::animation::MoveAnimationManager::default(),
             layout_version: 0,
+            last_synced_schema_version: 0,
             default_slot_keys: DEFAULT_ROLES.map(|(n, _)| n.to_string()),
             saved_layout: Vec::new(),
             columns_dirty_for_save: false,
@@ -185,6 +187,7 @@ impl ColumnState {
         self.default_slot_keys = DEFAULT_ROLES.map(|(n, _)| n.to_string());
         self.saved_layout.clear();
         self.columns_dirty_for_save = true;
+        self.last_synced_schema_version = 0;
         self.layout_version = self.layout_version.wrapping_add(1);
     }
 
@@ -372,76 +375,79 @@ impl ColumnState {
 
     pub fn sync_discovered_keys(&mut self, logs: &[LogEvent]) {
         for log in logs {
-            for key in log.fields.keys() {
-                if !self.seen_keys.insert(key.clone()) {
-                    continue;
-                }
-                if self.columns.iter().any(|c| c.name == *key) {
-                    self.known_keys.insert(key.clone());
-                    continue;
-                }
+            self.sync_discovered_key_names(log.fields.keys().map(String::as_str));
+        }
+    }
 
-                let saved_match = self
-                    .saved_layout
-                    .iter()
-                    .enumerate()
-                    .find(|(_, c)| c.name == *key)
-                    .map(|(rank, c)| (rank, c.clone()));
+    /// Discovers new columns directly from a set of field names (e.g. `SystemEngine::get_schema()`),
+    /// avoiding O(num_logs * num_fields) scans on the UI thread and never missing filtered-out keys.
+    pub fn sync_discovered_key_names<'a>(&mut self, keys: impl IntoIterator<Item = &'a str>) {
+        for key in keys {
+            if !self.seen_keys.insert(key.to_string()) {
+                continue;
+            }
+            if self.columns.iter().any(|c| c.name == key) {
+                self.known_keys.insert(key.to_string());
+                continue;
+            }
 
-                // Mỗi StandardField (timestamp/level/message) chỉ ánh xạ vào 1 cột ngữ nghĩa duy nhất;
-                // không tạo thêm cột trùng khi đã có cột đại diện (vd: "lv" và "level").
-                if let Some(std_field) = uwu_core_schema::StandardField::from_alias(key) {
-                    let canonical = std_field.canonical_name();
-                    if let Some(idx) = self.columns.iter().position(|c| {
-                        uwu_core_schema::StandardField::from_alias(&c.name) == Some(std_field)
-                    }) {
-                        // Chỉ đổi tên cột mặc định khi đang giữ tên canonical mặc định và tên canonical
-                        // chưa từng xuất hiện thực sự trong log (vd: "level" -> "lv").
-                        if self.columns[idx].name == canonical
-                            && !self.seen_keys.contains(canonical)
+            let saved_match = self
+                .saved_layout
+                .iter()
+                .enumerate()
+                .find(|(_, c)| c.name == key)
+                .map(|(rank, c)| (rank, c.clone()));
+
+            // Mỗi StandardField (timestamp/level/message) chỉ ánh xạ vào 1 cột ngữ nghĩa duy nhất;
+            // không tạo thêm cột trùng khi đã có cột đại diện (vd: "lv" và "level").
+            if let Some(std_field) = uwu_core_schema::StandardField::from_alias(key) {
+                let canonical = std_field.canonical_name();
+                if let Some(idx) = self.columns.iter().position(|c| {
+                    uwu_core_schema::StandardField::from_alias(&c.name) == Some(std_field)
+                }) {
+                    // Chỉ đổi tên cột mặc định khi đang giữ tên canonical mặc định và tên canonical
+                    // chưa từng xuất hiện thực sự trong log (vd: "level" -> "lv").
+                    if self.columns[idx].name == canonical && !self.seen_keys.contains(canonical) {
+                        self.known_keys.remove(canonical);
+                        self.columns[idx].name = key.to_string();
+                        self.known_keys.insert(key.to_string());
+                        if let Some(slot) = DEFAULT_ROLES.iter().position(|(n, _)| *n == canonical)
                         {
-                            self.known_keys.remove(canonical);
-                            self.columns[idx].name = key.clone();
-                            self.known_keys.insert(key.clone());
-                            if let Some(slot) =
-                                DEFAULT_ROLES.iter().position(|(n, _)| *n == canonical)
-                            {
-                                self.default_slot_keys[slot] = key.clone();
-                            }
-                            if let Some((_, cfg)) = saved_match {
-                                self.columns[idx].visible = cfg.visible;
-                                self.columns[idx].width =
-                                    Self::sanitize_width(cfg.width, self.columns[idx].width);
-                                self.layout_version = self.layout_version.wrapping_add(1);
-                            }
+                            self.default_slot_keys[slot] = key.to_string();
                         }
-                        continue;
+                        if let Some((_, cfg)) = saved_match {
+                            self.columns[idx].visible = cfg.visible;
+                            self.columns[idx].width =
+                                Self::sanitize_width(cfg.width, self.columns[idx].width);
+                            self.layout_version = self.layout_version.wrapping_add(1);
+                        }
                     }
+                    continue;
                 }
+            }
 
-                if self.known_keys.insert(key.clone()) {
-                    if let Some((rank, cfg)) = saved_match {
-                        let idx = self
-                            .columns
-                            .iter()
-                            .position(|c| self.saved_rank(&c.name) > rank)
-                            .unwrap_or(self.columns.len());
-                        self.columns.insert(
-                            idx,
-                            ColumnItem {
-                                name: key.clone(),
-                                visible: cfg.visible,
-                                width: Self::sanitize_width(cfg.width, 120.0),
-                            },
-                        );
-                        self.layout_version = self.layout_version.wrapping_add(1);
-                    } else {
-                        self.columns.push(ColumnItem {
-                            name: key.clone(),
-                            visible: false,
-                            width: 120.0,
-                        });
-                    }
+            if self.known_keys.insert(key.to_string()) {
+                if let Some((rank, cfg)) = saved_match {
+                    let idx = self
+                        .columns
+                        .iter()
+                        .position(|c| self.saved_rank(&c.name) > rank)
+                        .unwrap_or(self.columns.len());
+                    self.columns.insert(
+                        idx,
+                        ColumnItem {
+                            name: key.to_string(),
+                            visible: cfg.visible,
+                            width: Self::sanitize_width(cfg.width, 120.0),
+                        },
+                    );
+                    self.layout_version = self.layout_version.wrapping_add(1);
+                } else {
+                    self.columns.push(ColumnItem {
+                        name: key.to_string(),
+                        visible: false,
+                        width: 120.0,
+                    });
                 }
             }
         }

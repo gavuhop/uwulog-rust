@@ -107,6 +107,7 @@ pub enum AppEvent {
         total_matched: usize,
         logs: Vec<LogEvent>,
         is_count_exact: bool,
+        scanned_total: u64,
     },
     SearchCountUpdated {
         session_id: uuid::Uuid,
@@ -115,12 +116,14 @@ pub enum AppEvent {
     },
     IncrementalLogsReady {
         session_id: uuid::Uuid,
+        query_id: u64,
         matched: usize,
         logs: Vec<LogEvent>,
         total_processed: u64,
     },
     IncrementalUnfilteredReady {
         session_id: uuid::Uuid,
+        query_id: u64,
         logs: Vec<LogEvent>,
     },
     ReversePaginationReady {

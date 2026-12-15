@@ -217,7 +217,7 @@ impl WorkspaceSession {
     pub fn start_source(&mut self, rt: &Handle) {
         self.stop_source();
 
-        let (source_tx, source_rx) = mpsc::channel::<RawLogEntry>(10_000);
+        let (source_tx, source_rx) = mpsc::channel::<RawLogEntry>(32_768);
         let (kill_tx, kill_rx) = oneshot::channel::<()>();
         self.kill_signal = Some(kill_tx);
 

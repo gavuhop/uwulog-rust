@@ -20,10 +20,33 @@ impl LogNormalizer {
     }
 
     pub fn normalize_report(entry: RawLogEntry) -> NormalizedLog {
+        Self::normalize_report_inner(entry, true)
+    }
+
+    /// Chuẩn hóa log cho luồng ingestion song song: không chạm `NEXT_LOG_ID` và để caller tự gán ID + parse timestamp.
+    pub fn normalize_report_unassigned(entry: RawLogEntry) -> NormalizedLog {
+        Self::normalize_report_inner(entry, false)
+    }
+
+    fn build_event(
+        assign_id: bool,
+        timestamp: String,
+        color: LogColor,
+        message: String,
+        fields: LogFields,
+    ) -> LogEvent {
+        if assign_id {
+            LogEvent::new(timestamp, color, message, fields)
+        } else {
+            LogEvent::new_unassigned(timestamp, color, message, fields)
+        }
+    }
+
+    fn normalize_report_inner(entry: RawLogEntry, assign_id: bool) -> NormalizedLog {
         match entry.payload {
             RawPayload::Json(v) => {
                 if v.is_object() {
-                    Self::normalize_json(&v)
+                    Self::normalize_json(&v, assign_id)
                 } else {
                     let message = if let Some(s) = v.as_str() {
                         s.to_string()
@@ -31,7 +54,8 @@ impl LogNormalizer {
                         v.to_string()
                     };
                     NormalizedLog {
-                        event: LogEvent::new(
+                        event: Self::build_event(
+                            assign_id,
                             String::new(),
                             LogColor::Default,
                             message,
@@ -49,7 +73,7 @@ impl LogNormalizer {
                 if trimmed.starts_with('{') && trimmed.ends_with('}') {
                     if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(trimmed) {
                         if json_val.is_object() {
-                            return Self::normalize_json(&json_val);
+                            return Self::normalize_json(&json_val, assign_id);
                         }
                     }
                 }
@@ -61,7 +85,8 @@ impl LogNormalizer {
                 };
 
                 NormalizedLog {
-                    event: LogEvent::new(
+                    event: Self::build_event(
+                        assign_id,
                         String::new(),
                         LogColor::Default,
                         message,
@@ -78,7 +103,8 @@ impl LogNormalizer {
                 let detected = Self::detect_semantic_fields(&fields);
 
                 NormalizedLog {
-                    event: LogEvent::new(
+                    event: Self::build_event(
+                        assign_id,
                         detected.timestamp,
                         detected.color,
                         detected.message,
@@ -179,7 +205,7 @@ impl LogNormalizer {
         }
     }
 
-    fn normalize_json(v: &serde_json::Value) -> NormalizedLog {
+    fn normalize_json(v: &serde_json::Value, assign_id: bool) -> NormalizedLog {
         let mut fields = LogFields::new();
         let mut key_collisions = Vec::new();
         Self::flatten_json_value("", v, &mut fields, &mut key_collisions);
@@ -187,7 +213,13 @@ impl LogNormalizer {
         let detected = Self::detect_semantic_fields(&fields);
 
         NormalizedLog {
-            event: LogEvent::new(detected.timestamp, detected.color, detected.message, fields),
+            event: Self::build_event(
+                assign_id,
+                detected.timestamp,
+                detected.color,
+                detected.message,
+                fields,
+            ),
             key_collisions,
         }
     }

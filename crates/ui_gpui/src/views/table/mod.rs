@@ -363,7 +363,7 @@ impl Render for LogTableView {
                 .collect();
             let stream = session.view.stream(tab);
             let row_count = stream.cached_logs.len();
-            let sample_ts = stream.cached_logs.first().map(|e| e.timestamp.as_str());
+            let sample_ts = stream.cached_logs.front().map(|e| e.timestamp.as_str());
             let h_scroll_preview = self
                 .interaction
                 .scrolls

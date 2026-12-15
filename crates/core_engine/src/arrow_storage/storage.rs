@@ -26,6 +26,8 @@ pub struct TwoPhaseSearchResult {
     pub total_matched: usize,
     pub logs: Vec<LogEvent>,
     pub is_count_exact: bool,
+    /// Exact `sealed_total_ingested` watermark at the moment the search snapshot was captured.
+    pub scanned_total: u64,
 }
 
 // ============================================================================
@@ -239,7 +241,7 @@ impl<'a> BatchColumns<'a> {
 // ArrowStorage: Concurrent Columnar In-Memory Store
 // ============================================================================
 
-const TARGET_BATCH_SIZE: usize = 1024;
+pub(crate) const TARGET_BATCH_SIZE: usize = 1024;
 
 /// Hợp nhất hai RecordBatches nếu tổng số dòng <= TARGET_BATCH_SIZE.
 /// - Nếu cùng Schema: gộp trực tiếp qua Arrow concat_batches kernel.
@@ -267,11 +269,19 @@ fn unify_and_concat(a: &RecordBatch, b: &RecordBatch) -> Option<RecordBatch> {
     concat_batches(&unified_schema, [&aligned_a, &aligned_b]).ok()
 }
 
+struct SealedState {
+    batches: Arc<Vec<RecordBatch>>,
+    /// Cumulative number of rows ever sealed into `batches` (monotonic across cold-tier eviction,
+    /// reset to 0 atomically with `batches` in `clear()`).
+    total_ingested: u64,
+}
+
 pub struct ArrowStorage {
     max_capacity: usize,
-    sealed_batches: RwLock<Arc<Vec<RecordBatch>>>,
+    sealed_batches: RwLock<SealedState>,
     active_builder: Mutex<ActiveRecordBatchBuilder>,
     total_stored_rows: AtomicU64,
+    /// Lock-free total ingested counter (includes active_builder rows) for UI `total_processed()`.
     total_ingested: AtomicU64,
     max_timestamp: AtomicU64,
     spill: ColdSpillManager,
@@ -292,7 +302,10 @@ impl ArrowStorage {
     pub fn new_with_spill_dir(max_capacity: usize, spill_dir: PathBuf) -> Self {
         Self {
             max_capacity,
-            sealed_batches: RwLock::new(Arc::new(Vec::new())),
+            sealed_batches: RwLock::new(SealedState {
+                batches: Arc::new(Vec::new()),
+                total_ingested: 0,
+            }),
             active_builder: Mutex::new(ActiveRecordBatchBuilder::new(TARGET_BATCH_SIZE)),
             total_stored_rows: AtomicU64::new(0),
             total_ingested: AtomicU64::new(0),
@@ -306,7 +319,7 @@ impl ArrowStorage {
     }
 
     pub fn sealed_batches_count(&self) -> usize {
-        self.sealed_batches.read().len()
+        self.sealed_batches.read().batches.len()
     }
 
     pub fn total_logs(&self) -> usize {
@@ -379,7 +392,7 @@ impl ArrowStorage {
         }
 
         let mut guard = self.sealed_batches.write();
-        let mut new_list = (**guard).clone();
+        let mut new_list = (*guard.batches).clone();
 
         // Gộp vi batch (Micro-Batch Compaction) vào batch cuối nếu batch cuối chưa đầy (TARGET_BATCH_SIZE)
         for batch in batches {
@@ -434,7 +447,8 @@ impl ArrowStorage {
             self.spill.enqueue_evicted_batches(evicted_batches);
         }
 
-        *guard = Arc::new(new_list);
+        guard.batches = Arc::new(new_list);
+        guard.total_ingested = guard.total_ingested.saturating_add(total_added as u64);
     }
 
     pub fn push_event(&self, event: &LogEvent) {
@@ -508,11 +522,39 @@ impl ArrowStorage {
             .fetch_add(count as u64, Ordering::Release);
     }
 
+    /// Commits pre-built Arrow [`RecordBatch`]es produced by the single-pass parallel ingestion worker.
+    ///
+    /// Strict ordering invariant:
+    /// 1. `flush()` older active rows (`< base_id`) so `__id` stays strictly ascending across `sealed_batches`.
+    /// 2. `update_max_timestamp(batch_max_ts)` so `current_data_now()` sees the latest timestamp.
+    /// 3. `append_sealed_batches(batches)` before advancing `total_ingested`.
+    /// 4. `total_ingested.fetch_add(count, Release)` strictly last so `filter_incremental` never reads stale rows.
+    pub(crate) fn commit_prebuilt_batches(
+        &self,
+        batches: Vec<RecordBatch>,
+        count: usize,
+        batch_max_ts: f64,
+    ) {
+        if count == 0 {
+            return;
+        }
+        self.flush();
+        if batch_max_ts > 0.0 {
+            self.update_max_timestamp(batch_max_ts);
+        }
+        if !batches.is_empty() {
+            self.append_sealed_batches(batches);
+        }
+        self.total_ingested
+            .fetch_add(count as u64, Ordering::Release);
+    }
+
     pub fn clear(&self) {
         let mut builder = self.active_builder.lock();
         let _ = builder.seal(); // Discard active rows
         let mut sealed = self.sealed_batches.write();
-        *sealed = Arc::new(Vec::new());
+        sealed.batches = Arc::new(Vec::new());
+        sealed.total_ingested = 0;
         self.total_stored_rows.store(0, Ordering::SeqCst);
         self.total_ingested.store(0, Ordering::SeqCst);
         self.max_timestamp.store(0, Ordering::SeqCst);
@@ -523,19 +565,19 @@ impl ArrowStorage {
     // Search & Filtering
     // ------------------------------------------------------------------------
 
-    fn snapshot_tiers(&self) -> (Vec<ColdSegmentMeta>, Vec<RecordBatch>) {
+    fn snapshot_tiers(&self) -> (Vec<ColdSegmentMeta>, Vec<RecordBatch>, u64) {
         self.flush();
         // Thứ tự lock cố định: sealed_batches -> spill.state để tránh deadlock và giữ nhất quán dữ liệu
-        let sealed = {
+        let (sealed, scanned_total) = {
             let guard = self.sealed_batches.read();
-            Arc::clone(&*guard)
+            (Arc::clone(&guard.batches), guard.total_ingested)
         };
         let (segments, mut in_mem) = {
             let st = self.spill.state.read();
             (st.segments.clone(), st.pending_batches.clone())
         };
         in_mem.extend(sealed.iter().cloned());
-        (segments, in_mem)
+        (segments, in_mem, scanned_total)
     }
 
     fn eval_in_memory_window(
@@ -634,13 +676,14 @@ impl ArrowStorage {
         if cancel_token.load(Ordering::Relaxed) != query_id {
             return None;
         }
-        let (segments, in_mem) = self.snapshot_tiers();
+        let (segments, in_mem, scanned_total) = self.snapshot_tiers();
         if limit == 0 || (segments.is_empty() && in_mem.is_empty()) {
             return Some((
                 TwoPhaseSearchResult {
                     total_matched: 0,
                     logs: Vec::new(),
                     is_count_exact: true,
+                    scanned_total,
                 },
                 None,
             ));
@@ -663,6 +706,7 @@ impl ArrowStorage {
                     total_matched: cold_rows + ram_matched,
                     logs,
                     is_count_exact: true,
+                    scanned_total,
                 },
                 None,
             ));
@@ -687,6 +731,7 @@ impl ArrowStorage {
                     total_matched: ram_matched,
                     logs: ram_events,
                     is_count_exact: is_exact,
+                    scanned_total,
                 },
                 task,
             ));
@@ -742,6 +787,7 @@ impl ArrowStorage {
                 total_matched,
                 logs,
                 is_count_exact: is_exact,
+                scanned_total,
             },
             task,
         ))
@@ -806,7 +852,7 @@ impl ArrowStorage {
             return (0, Vec::new());
         }
 
-        let (segments, in_mem) = self.snapshot_tiers();
+        let (segments, in_mem, _) = self.snapshot_tiers();
         if (segments.is_empty() && in_mem.is_empty()) || limit == 0 {
             return (0, Vec::new());
         }
@@ -884,60 +930,179 @@ impl ArrowStorage {
         last_processed: u64,
         now: f64,
     ) -> (usize, Vec<LogEvent>) {
-        self.flush();
+        let (matched, events, _) =
+            self.filter_incremental_capped(expr, last_processed, now, usize::MAX);
+        (matched, events)
+    }
 
-        let current_total = self.total_ingested.load(Ordering::Acquire);
-        if current_total <= last_processed {
-            return (0, Vec::new());
-        }
-
-        let new_count = (current_total - last_processed) as usize;
-        let sealed = {
-            let guard = self.sealed_batches.read();
-            Arc::clone(&*guard)
-        };
+    fn eval_incremental_slice(
+        sealed: &[RecordBatch],
+        expr: Option<&Expr>,
+        new_count: usize,
+        now: f64,
+        max_events: usize,
+        keep_newest: bool,
+    ) -> (usize, Vec<LogEvent>) {
         let total_in_storage: usize = sealed.iter().map(|b| b.num_rows()).sum();
-        if total_in_storage == 0 {
+        if total_in_storage == 0 || new_count == 0 {
             return (0, Vec::new());
         }
 
         let take_rows = new_count.min(total_in_storage);
         let start_storage_idx = total_in_storage.saturating_sub(take_rows);
 
-        // Fast path: Empty query (trả về các bản ghi mới nhất vừa nạp)
+        // Fast path: Empty query
         if expr.is_none() {
-            let events = Self::extract_row_slice(&sealed, start_storage_idx, take_rows);
-            let len = events.len();
-            return (len, events);
+            let extract_len = take_rows.min(max_events);
+            if extract_len == 0 {
+                return (take_rows, Vec::new());
+            }
+            let extract_start = if keep_newest {
+                total_in_storage.saturating_sub(extract_len)
+            } else {
+                start_storage_idx
+            };
+            let events = Self::extract_row_slice(sealed, extract_start, extract_len);
+            return (take_rows, events);
         }
 
-        let expr_ref = expr.unwrap();
-        let mut matched_events = Vec::new();
+        let Some(expr_ref) = expr else {
+            return (0, Vec::new());
+        };
 
-        for (batch, row_range) in BatchSliceIterator::new(&sealed, start_storage_idx, take_rows) {
+        if !keep_newest {
+            // Paused mode: count all new matches, materialize only the oldest `max_events` matches.
+            let mut total_matched = 0usize;
+            let mut matched_events = Vec::with_capacity(max_events.min(take_rows));
+            for (batch, row_range) in BatchSliceIterator::new(sealed, start_storage_idx, take_rows)
+            {
+                let target_batch = if row_range.start == 0 && row_range.len() == batch.num_rows() {
+                    batch.clone()
+                } else {
+                    batch.slice(row_range.start, row_range.len())
+                };
+                let mask = QueryCompiler::eval_batch(expr_ref, &target_batch, now);
+                let tc = mask.true_count();
+                if tc == 0 {
+                    continue;
+                }
+                total_matched += tc;
+                if matched_events.len() < max_events {
+                    let cols = BatchColumns::extract(&target_batch);
+                    for r in 0..target_batch.num_rows() {
+                        if mask.value(r) {
+                            matched_events.push(cols.materialize_row(r));
+                            if matched_events.len() >= max_events {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            return (total_matched, matched_events);
+        }
+
+        let mut matched_batches: Vec<(RecordBatch, arrow::array::BooleanArray, usize)> = Vec::new();
+        let mut total_matched = 0usize;
+
+        for (batch, row_range) in BatchSliceIterator::new(sealed, start_storage_idx, take_rows) {
             // Cắt zero-copy đúng vùng dòng mới để không eval lại các dòng cũ trong batch TARGET_BATCH_SIZE
-            let sliced;
             let target_batch = if row_range.start == 0 && row_range.len() == batch.num_rows() {
-                batch
+                batch.clone()
             } else {
-                sliced = batch.slice(row_range.start, row_range.len());
-                &sliced
+                batch.slice(row_range.start, row_range.len())
             };
-            let mask = QueryCompiler::eval_batch(expr_ref, target_batch, now);
-            if mask.true_count() == 0 {
+            let mask = QueryCompiler::eval_batch(expr_ref, &target_batch, now);
+            let tc = mask.true_count();
+            if tc == 0 {
                 continue;
             }
-            let cols = BatchColumns::extract(target_batch);
+            total_matched += tc;
+            if max_events > 0 {
+                matched_batches.push((target_batch, mask, tc));
+            }
+        }
 
+        if total_matched == 0 || max_events == 0 {
+            return (total_matched, Vec::new());
+        }
+
+        let mut to_skip = total_matched.saturating_sub(max_events);
+        let mut matched_events = Vec::with_capacity(total_matched.min(max_events));
+
+        for (target_batch, mask, tc) in matched_batches {
+            if to_skip >= tc {
+                to_skip -= tc;
+                continue;
+            }
+            let cols = BatchColumns::extract(&target_batch);
             for r in 0..target_batch.num_rows() {
                 if mask.value(r) {
-                    matched_events.push(cols.materialize_row(r));
+                    if to_skip > 0 {
+                        to_skip -= 1;
+                    } else {
+                        matched_events.push(cols.materialize_row(r));
+                    }
                 }
             }
         }
 
-        let matched_len = matched_events.len();
-        (matched_len, matched_events)
+        (total_matched, matched_events)
+    }
+
+    /// Incremental filter returning `(total_new_matched, newest_events, scanned_total)` where
+    /// `newest_events.len() <= max_events` and `scanned_total` is the exact `sealed_total_ingested`
+    /// watermark captured atomically with the `sealed_batches` snapshot.
+    pub fn filter_incremental_capped(
+        &self,
+        expr: Option<&Expr>,
+        last_processed: u64,
+        now: f64,
+        max_events: usize,
+    ) -> (usize, Vec<LogEvent>, u64) {
+        let (filtered, _, scanned_total) =
+            self.filter_incremental_dual(Some((expr, max_events, true)), None, last_processed, now);
+        let (matched, events) = filtered.unwrap_or((0, Vec::new()));
+        (matched, events, scanned_total)
+    }
+
+    /// Evaluates optional filtered and/or unfiltered incremental slices against a single atomic
+    /// `SealedState` snapshot (`1 flush + 1 read lock`).
+    #[allow(clippy::type_complexity)]
+    pub fn filter_incremental_dual(
+        &self,
+        filtered: Option<(Option<&Expr>, usize, bool)>,
+        unfiltered: Option<(usize, bool)>,
+        last_processed: u64,
+        now: f64,
+    ) -> (
+        Option<(usize, Vec<LogEvent>)>,
+        Option<(usize, Vec<LogEvent>)>,
+        u64,
+    ) {
+        self.flush();
+
+        let (sealed, current_total) = {
+            let guard = self.sealed_batches.read();
+            (Arc::clone(&guard.batches), guard.total_ingested)
+        };
+        if current_total <= last_processed {
+            return (
+                filtered.map(|_| (0, Vec::new())),
+                unfiltered.map(|_| (0, Vec::new())),
+                current_total,
+            );
+        }
+
+        let new_count = (current_total - last_processed) as usize;
+        let filtered_res = filtered.map(|(expr, max_events, keep_newest)| {
+            Self::eval_incremental_slice(&sealed, expr, new_count, now, max_events, keep_newest)
+        });
+        let unfiltered_res = unfiltered.map(|(max_events, keep_newest)| {
+            Self::eval_incremental_slice(&sealed, None, new_count, now, max_events, keep_newest)
+        });
+
+        (filtered_res, unfiltered_res, current_total)
     }
 
     pub fn get_unfiltered_events(
@@ -945,7 +1110,7 @@ impl ArrowStorage {
         target_id: Option<u64>,
         limit: usize,
     ) -> (Option<usize>, Vec<LogEvent>) {
-        let (segments, in_mem) = self.snapshot_tiers();
+        let (segments, in_mem, _) = self.snapshot_tiers();
         let cold_rows: usize = segments.iter().map(|s| s.row_count).sum();
         let in_mem_rows: usize = in_mem.iter().map(|b| b.num_rows()).sum();
         let total = cold_rows + in_mem_rows;

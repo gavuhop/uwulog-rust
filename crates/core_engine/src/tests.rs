@@ -1127,3 +1127,142 @@ async fn test_engine_records_and_resets_field_collisions_without_dropping_logs()
     engine.clear();
     assert!(engine.get_field_collisions().is_empty());
 }
+
+#[tokio::test]
+async fn test_parallel_ingestion_burst_preserves_fifo_monotonic_ids_and_schema() {
+    let total = 2_500usize;
+    let engine = SystemEngine::new(5_000);
+    let tx = engine.get_channel();
+
+    // Pre-fill channel with a burst > TARGET_BATCH_SIZE (1024) so the single-pass Rayon path executes.
+    for i in 0..total {
+        let payload = if i == 0 {
+            // Unstructured banner without timestamp to exercise cold-start sequential probe
+            "startup banner without timestamp".to_string()
+        } else {
+            format!(
+                r#"{{"timestamp":"2026-12-15T12:00:{:02}.{:03}Z","level":"INFO","service":"ingest","seq":{i},"message":"row {i}"}}"#,
+                (i / 1000) % 60,
+                i % 1000
+            )
+        };
+        tx.send(RawLogEntry {
+            payload: RawPayload::Text(payload),
+        })
+        .await
+        .unwrap();
+    }
+
+    // Wait for uwu-ingest OS thread to drain all 2,500 items
+    for _ in 0..100 {
+        if engine.total_processed() >= total as u64 {
+            break;
+        }
+        tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(engine.total_processed(), total as u64);
+    let (count, logs) = engine.search_with_count("", total);
+    assert_eq!(count, total);
+    assert_eq!(logs.len(), total);
+
+    // Verify 100% FIFO ordering and strictly monotonic increasing LogEvent IDs
+    assert_eq!(logs[0].message, "startup banner without timestamp");
+    let mut prev_id = logs[0].id;
+    assert!(prev_id > 0);
+    for (idx, ev) in logs.iter().enumerate().skip(1) {
+        assert_eq!(ev.message, format!("row {idx}"));
+        assert!(
+            ev.id > prev_id,
+            "IDs must be strictly monotonic at row {idx}: prev={prev_id}, curr={}",
+            ev.id
+        );
+        prev_id = ev.id;
+    }
+
+    // Verify schema discovery & adaptive timestamp detection succeeded across parallel chunks
+    let schema: HashMap<String, FieldType> = engine.get_schema().into_iter().collect();
+    assert_eq!(schema.get("service"), Some(&FieldType::Text));
+    assert_eq!(schema.get("seq"), Some(&FieldType::Number));
+    assert_eq!(
+        engine.get_detected_timestamp_info().1,
+        Some(TimestampFormat::Rfc3339)
+    );
+
+    // Verify binary search by ID (search_before) works cleanly on parallel-ingested IDs
+    let mid_id = logs[1500].id;
+    let older = engine.search_before("", mid_id, 5);
+    assert_eq!(older.len(), 5);
+    assert_eq!(older.last().unwrap().message, "row 1499");
+
+    // Verify filter_incremental_capped returns full matched count, exact scanned_total, and only newest `max_events`
+    let (all_new, newest_10, scanned_all) = engine.filter_incremental_capped("", 0, 10);
+    assert_eq!(all_new, total);
+    assert_eq!(scanned_all, total as u64);
+    assert_eq!(newest_10.len(), 10);
+    assert_eq!(
+        newest_10.first().unwrap().message,
+        format!("row {}", total - 10)
+    );
+    assert_eq!(
+        newest_10.last().unwrap().message,
+        format!("row {}", total - 1)
+    );
+
+    let (filtered_new, filtered_5, scanned_filtered) =
+        engine.filter_incremental_capped("service:ingest", 0, 5);
+    assert_eq!(filtered_new, total - 1);
+    assert_eq!(scanned_filtered, total as u64);
+    assert_eq!(filtered_5.len(), 5);
+    assert_eq!(
+        filtered_5.last().unwrap().message,
+        format!("row {}", total - 1)
+    );
+}
+
+#[tokio::test]
+async fn test_plaintext_burst_probe_no_drop_and_dual_paused_mode() {
+    let total = 1_500usize;
+    let engine = SystemEngine::new(10_000);
+    let tx = engine.get_channel();
+
+    for i in 0..total {
+        let level = if i % 2 == 0 { "ERROR" } else { "INFO" };
+        tx.send(RawLogEntry {
+            payload: RawPayload::Text(format!("{level} plain-row-{i}")),
+        })
+        .await
+        .unwrap();
+    }
+
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(5);
+    while engine.total_processed() < total as u64 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Plain-text burst timed out: processed {}/{total}",
+            engine.total_processed()
+        );
+        tokio::time::sleep(tokio::time::Duration::from_millis(5)).await;
+    }
+
+    assert_eq!(engine.total_processed(), total as u64);
+
+    // Dual incremental scan in paused mode (keep_newest = false):
+    // must return the oldest `max_events` matches while preserving exact `total_matched` & `scanned_total`.
+    let (filtered, unfiltered, scanned) =
+        engine.filter_incremental_dual(Some(("ERROR", 3, false)), Some((4, false)), 0);
+    assert_eq!(scanned, total as u64);
+
+    let (f_matched, f_logs) = filtered.unwrap();
+    assert_eq!(f_matched, total / 2);
+    assert_eq!(f_logs.len(), 3);
+    assert!(f_logs[0].message.contains("plain-row-0"));
+    assert!(f_logs[1].message.contains("plain-row-2"));
+    assert!(f_logs[2].message.contains("plain-row-4"));
+
+    let (u_matched, u_logs) = unfiltered.unwrap();
+    assert_eq!(u_matched, total);
+    assert_eq!(u_logs.len(), 4);
+    assert!(u_logs[0].message.contains("plain-row-0"));
+    assert!(u_logs[3].message.contains("plain-row-3"));
+}
